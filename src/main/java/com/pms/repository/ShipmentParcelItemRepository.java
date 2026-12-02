@@ -70,4 +70,7 @@ public interface ShipmentParcelItemRepository extends JpaRepository<ShipmentParc
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("UPDATE ShipmentParcelItem i SET i.product = :target WHERE i.product.id = :source")
     int reassignProduct(@Param("target") Product target, @Param("source") Long source);
+
+    /** Deletes the rows of one parcel — only {@link com.pms.service.ShipmentParcelRemover} calls it. */
+    void deleteByShipmentParcel_Id(Long shipmentParcelId);
 }

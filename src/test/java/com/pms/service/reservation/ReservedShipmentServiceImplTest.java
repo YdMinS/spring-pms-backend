@@ -13,6 +13,7 @@ import com.pms.domain.ReservedRunKind;
 import com.pms.domain.ReservedShipment;
 import com.pms.domain.ReservedShipmentItem;
 import com.pms.domain.ReservedShipmentStatus;
+import com.pms.dto.response.StoredInvoiceResponse;
 import com.pms.dto.response.ReservationCreateResult;
 import com.pms.dto.response.ReservedShipmentRowResponse;
 import com.pms.repository.OrderLineRepository;
@@ -230,6 +231,69 @@ class ReservedShipmentServiceImplTest {
         assertThat(saved.getValue().getCarrierCode()).isEqualTo("HANJIN");
         assertThat(saved.getValue().getInvoiceNumbers()).isEqualTo("555666");
         assertThat(saved.getValue().getResult()).isEqualTo(ReservedItemResult.STORED);
+    }
+
+    @Test
+    void testChangeInvoiceStoresExtrasAfterRepresentative() {
+        OrderShipment internal = givenStoredInvoice("111");
+
+        StoredInvoiceResponse response = service.changeInvoice(10L, "HANJIN", "555-666",
+                List.of("777-1", " ", "555666"));
+
+        assertThat(savedInvoiceNumbers()).isEqualTo("555666,7771");
+        assertThat(response.extraInvoiceNumbers()).containsExactly("7771");
+        assertThat(response.orderShipmentId()).isEqualTo(internal.getId());
+    }
+
+    @Test
+    void testChangeInvoiceNullExtrasKeepsStoredExtras() {
+        givenStoredInvoice("111,222,333");
+
+        service.changeInvoice(10L, "HANJIN", "999", null);
+
+        assertThat(savedInvoiceNumbers()).isEqualTo("999,222,333");
+    }
+
+    @Test
+    void testChangeInvoiceNullExtrasDropsNewRepresentative() {
+        givenStoredInvoice("111,222");
+
+        StoredInvoiceResponse response = service.changeInvoice(10L, "HANJIN", "222", null);
+
+        assertThat(savedInvoiceNumbers()).isEqualTo("222");
+        assertThat(response.extraInvoiceNumbers()).isEmpty();
+    }
+
+    @Test
+    void create_storesEveryInvoiceBeyondSixteen() {
+        List<String> invoices = java.util.stream.IntStream.rangeClosed(1, 17).mapToObj(String::valueOf).toList();
+        fileHas("O1", invoices);
+        given(orderLineRepository.findByExternalOrderId("O1"))
+                .willReturn(List.of(line(shipment(10L, InternalShipmentStage.INTERNAL_PREPARING))));
+        given(reservedShipmentRepository.save(any())).willReturn(ReservedShipment.builder().id(9L)
+                .executeAt(future).nextRunAt(future).status(ReservedShipmentStatus.SCHEDULED).build());
+
+        service.create(file, future);
+
+        ArgumentCaptor<ReservedShipmentItem> item = ArgumentCaptor.forClass(ReservedShipmentItem.class);
+        verify(reservedShipmentItemRepository).save(item.capture());
+        assertThat(item.getValue().getInvoiceNumbers().split(",")).hasSize(17).contains("17");
+    }
+
+    /** The {@code changeInvoice_updatesStoredInvoiceOfInternalShipment} setup with the stored comma list. */
+    private OrderShipment givenStoredInvoice(String invoiceNumbers) {
+        given(carrierCodeService.validateDeliveryCompanyCode("HANJIN", Platform.COUPANG)).willReturn("HANJIN");
+        OrderShipment internal = shipment(10L, InternalShipmentStage.INTERNAL_PREPARING);
+        given(orderLineRepository.findWithAccountByOrderShipment_IdIn(anyCollection())).willReturn(List.of(line(internal)));
+        given(reservedShipmentItemRepository.findByOrderShipment_IdInAndResultIn(anyCollection(), anyCollection()))
+                .willReturn(List.of(stored(100L, internal).toBuilder().invoiceNumbers(invoiceNumbers).build()));
+        return internal;
+    }
+
+    private String savedInvoiceNumbers() {
+        ArgumentCaptor<ReservedShipmentItem> saved = ArgumentCaptor.forClass(ReservedShipmentItem.class);
+        verify(reservedShipmentItemRepository).save(saved.capture());
+        return saved.getValue().getInvoiceNumbers();
     }
 
     @Test

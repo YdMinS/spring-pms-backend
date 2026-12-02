@@ -96,4 +96,19 @@ public class ShipmentParcel extends BaseEntity {
     /** 판매가 계산에 들어간 택배비 합계(D4, 2차 재료). */
     @Column(name = "expected_delivery_cost", precision = 12, scale = 2)
     private BigDecimal expectedDeliveryCost;
+
+    /**
+     * The invoice sent to the marketplace (FEATURE_2611_35 D27); false = an extra box label kept only here (D3 · D14).
+     */
+    @Column(name = "representative", nullable = false)
+    @Builder.Default
+    private boolean representative = false;
+
+    /**
+     * Made by the 11st split send (SPLIT) — the order sync never deletes or unflags such a representative
+     * (FEATURE_2611_35 D28 round 18); existing rows start false (D32).
+     */
+    @Column(name = "split_shipment", nullable = false)
+    @Builder.Default
+    private boolean splitShipment = false;
 }

@@ -54,6 +54,7 @@ import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
  * ShipmentConfirmServiceImpl 전개·그룹핑·응답집계 테스트.
@@ -701,8 +702,8 @@ class ShipmentConfirmServiceImplTest {
         verify(coupangApiClient).post(anyString(), body.capture(), any());
         assertThat(body.getValue()).contains("\"deliveryCompanyCode\":\"HANJIN\"").contains("\"invoiceNumber\":\"111\"");
         verify(carrierCodeService, never()).resolveDeliveryCompanyCode(any());
-        verify(shipmentParcelRecorder).record(shipment, "111", "HANJIN", null);
-        verify(shipmentParcelRecorder).record(shipment, "222", "HANJIN", null);
+        verify(shipmentParcelRecorder).recordRepresentative(shipment, "111", "HANJIN", null);
+        verify(shipmentParcelRecorder).recordExtras(shipment, List.of("222"), "HANJIN", null);
     }
 
     @Test
@@ -726,7 +727,7 @@ class ShipmentConfirmServiceImplTest {
         order.verify(orderAcknowledgeService).acknowledgeForReservation(List.of(3823839899L));
         order.verify(coupangApiClient).post(anyString(), anyString(), any());
         verify(internalShipmentStageService).clearAfterShipNow(List.of(55L));
-        verify(shipmentParcelRecorder).record(shipment, "111", "CJGLS", null);       // 성공 뒤 기록(D22)
+        verify(shipmentParcelRecorder).recordRepresentative(shipment, "111", "CJGLS", null);       // 성공 뒤 기록(D22)
         assertThat(result.succeeded()).isEqualTo(1);
         assertThat(result.matchedOrders()).isEqualTo(1);
         assertThat(result.failed()).isEmpty();
@@ -756,7 +757,7 @@ class ShipmentConfirmServiceImplTest {
         assertThat(body.getValue()).contains("\"deliveryCompanyCode\":\"HANJIN\"").contains("\"invoiceNumber\":\"777\"");
         verify(carrierCodeService, never()).resolveDeliveryCompanyCode(any());       // 저장된 택배사 코드 그대로
         verify(internalShipmentStageService).clearAfterShipNow(List.of(55L));
-        verify(shipmentParcelRecorder).record(shipment, "777", "HANJIN", null);       // 성공 뒤 기록(D22)
+        verify(shipmentParcelRecorder).recordRepresentative(shipment, "777", "HANJIN", null);       // 성공 뒤 기록(D22)
         assertThat(result.succeeded()).isEqualTo(1);
         assertThat(result.failed()).isEmpty();
     }
@@ -784,6 +785,84 @@ class ShipmentConfirmServiceImplTest {
         assertThat(body.getAllValues().get(0)).contains("\"invoiceNumber\":\"111\"").doesNotContain("\"invoiceNumber\":\"222\"");
         assertThat(body.getAllValues().get(1)).contains("\"invoiceNumber\":\"222\"").doesNotContain("\"invoiceNumber\":\"111\"");
         assertThat(result.succeededShipmentIds()).containsExactly(55L, 56L);
+    }
+
+    @Test
+    void reservedSend_differentListsRecordPerBundle() throws Exception {
+        TwoBundles two = twoBundles();
+
+        service.sendReservedInvoices(List.of(
+                new ReservedInvoice(55L, "4000019469460", "HANJIN", List.of("111", "333")),
+                new ReservedInvoice(56L, "4000019469460", "HANJIN", List.of("222"))));
+
+        verify(shipmentParcelRecorder).recordRepresentative(two.s55(), "111", "HANJIN", null);
+        verify(shipmentParcelRecorder).recordExtras(two.s55(), List.of("333"), "HANJIN", null);
+        verify(shipmentParcelRecorder).recordRepresentative(two.s56(), "222", "HANJIN", null);
+        verify(shipmentParcelRecorder, never()).recordExtras(eq(two.s56()), any(), any(), any());
+    }
+
+    @Test
+    void reservedSend_sameListOnTwoBundlesIsSkipped() throws Exception {
+        twoBundles();
+
+        service.sendReservedInvoices(List.of(
+                new ReservedInvoice(55L, "4000019469460", "HANJIN", List.of("111", "222")),
+                new ReservedInvoice(56L, "4000019469460", "HANJIN", List.of("111", "222"))));
+
+        verify(shipmentParcelRecorder, never()).recordRepresentative(any(), any(), any(), any());
+        verify(shipmentParcelRecorder, never()).recordExtras(any(), any(), any(), any());
+    }
+
+    @Test
+    void reservedSend_overlappingNumberIsSkipped() throws Exception {
+        twoBundles();
+
+        service.sendReservedInvoices(List.of(
+                new ReservedInvoice(55L, "4000019469460", "HANJIN", List.of("111", "333")),
+                new ReservedInvoice(56L, "4000019469460", "HANJIN", List.of("111", "444"))));
+
+        verify(shipmentParcelRecorder, never()).recordRepresentative(any(), any(), any(), any());
+        verify(shipmentParcelRecorder, never()).recordExtras(any(), any(), any(), any());
+    }
+
+    @Test
+    void reservedSend_partialBundlesOfSameListOrderIsSkipped() throws Exception {
+        MarketplaceAccount account = account(1L, Platform.COUPANG, "A001");
+        OrderLine base1 = line(account, "302012345678", "4000019469460", "3823839899");
+        OrderLine base2 = line(account, "302012345679", "4000019469460", "3823839900");
+        OrderLine l1 = base1.toBuilder().orderShipment(base1.getOrderShipment().toBuilder().id(55L).build()).build();
+        OrderLine l2 = base2.toBuilder().orderShipment(base2.getOrderShipment().toBuilder().id(56L).build()).build();
+        given(orderLineRepository.findWithAccountByOrderShipment_IdIn(any())).willReturn(List.of(l1));
+        given(orderLineRepository.findByExternalOrderId("4000019469460")).willReturn(List.of(l1, l2));
+        given(coupangProperties.getInvoicesPath()).willReturn(INVOICES_PATH);
+        given(coupangApiClient.post(anyString(), anyString(), any())).willReturn(responseAllSuccess("302012345678"));
+
+        ReservedInvoiceResult result = service.sendReservedInvoices(List.of(
+                new ReservedInvoice(55L, "4000019469460", "HANJIN", List.of("111", "222"))));
+
+        assertThat(result.succeededShipmentIds()).containsExactly(55L);
+        verify(shipmentParcelRecorder, never()).recordRepresentative(any(), any(), any(), any());
+        verify(shipmentParcelRecorder, never()).recordExtras(any(), any(), any(), any());
+    }
+
+    /** Two bundles 55 · 56 of one order, both sent successfully. */
+    private TwoBundles twoBundles() throws Exception {
+        MarketplaceAccount account = account(1L, Platform.COUPANG, "A001");
+        OrderLine base1 = line(account, "302012345678", "4000019469460", "3823839899");
+        OrderLine base2 = line(account, "302012345679", "4000019469460", "3823839900");
+        OrderShipment s55 = base1.getOrderShipment().toBuilder().id(55L).build();
+        OrderShipment s56 = base2.getOrderShipment().toBuilder().id(56L).build();
+        OrderLine l1 = base1.toBuilder().orderShipment(s55).build();
+        OrderLine l2 = base2.toBuilder().orderShipment(s56).build();
+        given(orderLineRepository.findWithAccountByOrderShipment_IdIn(any())).willReturn(List.of(l1, l2));
+        given(orderLineRepository.findByExternalOrderId("4000019469460")).willReturn(List.of(l1, l2));
+        given(coupangProperties.getInvoicesPath()).willReturn(INVOICES_PATH);
+        given(coupangApiClient.post(anyString(), anyString(), any()))
+                .willReturn(responseAllSuccess("302012345678"), responseAllSuccess("302012345679"));
+        return new TwoBundles(s55, s56);
+    }
+
+    private record TwoBundles(OrderShipment s55, OrderShipment s56) {
     }
 
     @Test
@@ -1016,6 +1095,43 @@ class ShipmentConfirmServiceImplTest {
         assertThatThrownBy(() -> service.confirmManual(new ManualShipmentRequest(75L, "00034", "INV")))
                 .hasMessage("11번가는 송장 수정을 지원하지 않습니다. 11번가 셀러오피스에서 고쳐 주세요.");
         verify(elevenstOrderActions, never()).ship(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void confirmManual_extraInvoicesRecordedAfterSend() throws Exception {
+        MarketplaceAccount account = account(1L, Platform.COUPANG, "A001");
+        OrderLine anchor = line(account, "302012345678", "4000019469460", "8001");
+        OrderLine l2 = line(account, "302012345678", "4000019469460", "8002");
+        OrderLine l3 = line(account, "302012345678", "4000019469460", "8003");
+        given(orderLineRepository.findWithAccountAndSellerById(1L)).willReturn(Optional.of(anchor));
+        given(orderLineRepository.findByExternalOrderId("4000019469460")).willReturn(List.of(anchor, l2, l3));
+        given(carrierCodeService.validateDeliveryCompanyCode("CJGLS", Platform.COUPANG)).willReturn("CJGLS");
+        given(coupangProperties.getInvoicesPath()).willReturn(INVOICES_PATH);
+        given(coupangApiClient.post(anyString(), anyString(), any())).willReturn(responseAllSuccess("302012345678"));
+
+        service.confirmManual(new ManualShipmentRequest(1L, "CJGLS", " 123456789 ", null, null, null, null,
+                List.of("222-1", "333")));
+
+        verify(shipmentParcelRecorder).recordRepresentative(anchor.getOrderShipment(), "123456789", "CJGLS", null);
+        verify(shipmentParcelRecorder).recordExtras(anchor.getOrderShipment(), List.of("222-1", "333"), "CJGLS", null);
+    }
+
+    @Test
+    void confirmManual_splitWithExtrasIsRefused() {
+        MarketplaceAccount eleven = elevenst();
+        OrderLine anchor = line(eleven, "D5", "7006", "76", OrderStatus.PREPARING);
+        lenient().when(orderLineRepository.findWithAccountAndSellerById(76L)).thenReturn(Optional.of(anchor));
+        lenient().when(orderLineRepository.findByExternalOrderId("7006")).thenReturn(List.of(anchor));
+        lenient().when(carrierCodeService.validateDeliveryCompanyCode("00012", Platform.ELEVENST)).thenReturn("00012");
+
+        assertThatThrownBy(() -> service.confirmManual(new ManualShipmentRequest(76L, "00012", "111",
+                ManualShipmentRequest.MODE_SPLIT, List.of(76L),
+                List.of(new ManualShipmentRequest.Split("111", 1), new ManualShipmentRequest.Split("112", 1)),
+                null, List.of("222"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage(ShipmentConfirmServiceImpl.SPLIT_EXTRA_MESSAGE);
+        verify(elevenstOrderActions, never()).ship(any(), any(), any(), any(), any());
+        verifyNoInteractions(elevenstManualShipper);
     }
 
     @Test

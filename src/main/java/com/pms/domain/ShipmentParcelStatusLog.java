@@ -20,7 +20,7 @@ import org.hibernate.annotations.TenantId;
  * moved (D16), plus one box change row per real box change (FEATURE_2611_06 D7) — parcel creation and idempotent
  * repeats write nothing. The row stores no box: the history screen shows the parcel's current box.
  *
- * <p>⚠️ Read-only history: there is no path that edits or deletes a row (D32).
+ * <p>⚠️ Read-only history: no path edits a row; a parcel's rows are deleted only together with that parcel ({@link com.pms.service.ShipmentParcelRemover}, FEATURE_2611_35 D19 · D26).
  *
  * <p>⚠️ ddl-auto=validate (dev/prod) → the @Column definitions must match changeset 124.
  */

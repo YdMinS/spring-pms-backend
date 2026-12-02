@@ -174,7 +174,7 @@ public class ElevenstManualShipper {
             return failure(ordNo, dlvNo, 1, e);
         }
         for (SplitInvoice invoice : invoices) {
-            recordParcel(anchor, invoice.invoiceNumber(), carrierCode)
+            recordSplitParcel(anchor, invoice.invoiceNumber(), carrierCode)
                     .ifPresent(parcel -> recordItems(parcel, line, invoice.quantity()));
         }
         markShipped(chosen);
@@ -184,9 +184,19 @@ public class ElevenstManualShipper {
 
     private Optional<ShipmentParcel> recordParcel(OrderLine anchor, String invoiceNumber, String carrierCode) {
         try {
-            return shipmentParcelRecorder.record(anchor.getOrderShipment(), invoiceNumber, carrierCode, null);
+            return shipmentParcelRecorder.recordRepresentative(anchor.getOrderShipment(), invoiceNumber, carrierCode, null);
         } catch (Exception e) {
             log.warn("11번가 실물 박스 저장 실패(전송은 성공): invoice={}", invoiceNumber, e);
+            return Optional.empty();
+        }
+    }
+
+    /** One split invoice = representative + 「나눠 보냄」 (FEATURE_2611_35 D28 round 18 · R22). */
+    private Optional<ShipmentParcel> recordSplitParcel(OrderLine anchor, String invoiceNumber, String carrierCode) {
+        try {
+            return shipmentParcelRecorder.recordSplitRepresentative(anchor.getOrderShipment(), invoiceNumber, carrierCode);
+        } catch (Exception e) {
+            log.warn("11st split parcel not recorded (send succeeded): invoice={}", invoiceNumber, e);
             return Optional.empty();
         }
     }

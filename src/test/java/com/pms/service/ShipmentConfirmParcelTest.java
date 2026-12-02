@@ -47,6 +47,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -103,7 +104,7 @@ class ShipmentConfirmParcelTest {
     @BeforeEach
     void setUp() {
         // FEATURE_2610_23 / D21 · D23: the real adapters over the same mocks; Coupang opens the internal stage.
-        ShipmentParcelRecorder parcelRecorder = new ShipmentParcelRecorder(shipmentParcelRepository);
+        ShipmentParcelRecorder parcelRecorder = new ShipmentParcelRecorder(shipmentParcelRepository, mock(ShipmentParcelRemover.class));
         InvoiceWriteBack writeBack = new InvoiceWriteBack(orderLineRepository, parcelRecorder, carrierCodeService);
         service = new ShipmentConfirmServiceImpl(orderLineRepository, carrierCodeService, orderAcknowledgeService,
                 internalShipmentStageService, writeBack,
@@ -127,10 +128,10 @@ class ShipmentConfirmParcelTest {
                     parcels.add(parcel);
                     return parcel;
                 });
-        lenient().when(shipmentParcelRepository.countByOrderShipment_Id(any()))
+        lenient().when(shipmentParcelRepository.findTopByOrderShipment_IdOrderByParcelSeqDesc(any()))
                 .thenAnswer(invocation -> parcels.stream()
                         .filter(p -> Objects.equals(p.getOrderShipment().getId(), invocation.getArgument(0)))
-                        .count());
+                        .max(java.util.Comparator.comparing(ShipmentParcel::getParcelSeq)));
         lenient().when(shipmentParcelRepository.findByOrderShipment_IdAndInvoiceNumber(any(), anyString()))
                 .thenAnswer(invocation -> parcels.stream()
                         .filter(p -> Objects.equals(p.getOrderShipment().getId(), invocation.getArgument(0))

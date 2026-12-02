@@ -198,7 +198,7 @@ public class ElevenstShipmentInvoiceAdapter implements ShipmentInvoiceAdapter {
             lines = List.of(anchor);
         }
         try {
-            shipmentParcelRecorder.record(anchor.getOrderShipment(), invoiceNumber, carrierCode, null);
+            shipmentParcelRecorder.recordRepresentative(anchor.getOrderShipment(), invoiceNumber, carrierCode, null);
         } catch (Exception e) {
             log.warn("11번가 단건 발송처리 실물 박스 저장 실패(전송은 계속): orderId={} dlvNo={}", externalOrderId, dlvNo, e);
         }
