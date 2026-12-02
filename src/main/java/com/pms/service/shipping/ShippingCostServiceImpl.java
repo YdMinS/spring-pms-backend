@@ -1,0 +1,202 @@
+package com.pms.service.shipping;
+
+import com.pms.domain.CarrierRate;
+import com.pms.domain.MarketplaceAccount;
+import com.pms.domain.ParcelStatus;
+import com.pms.domain.Seller;
+import com.pms.domain.ShipmentParcel;
+import com.pms.dto.response.ShippingCostByChannelResponse;
+import com.pms.dto.response.ShippingCostByChannelResponse.ChannelRow;
+import com.pms.dto.response.ShippingCostByChannelResponse.SellerRow;
+import com.pms.dto.response.ShippingCostCounts;
+import com.pms.dto.response.ShippingCostDateRow;
+import com.pms.repository.CarrierRateRepository;
+import com.pms.repository.PlatformCarrierCodeRepository;
+import com.pms.repository.ShipmentParcelRepository;
+import com.pms.service.coupang.SyncWindow;
+import com.pms.service.packing.ParcelTimes;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.YearMonth;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.TreeMap;
+
+/**
+ * {@link ShippingCostService} implementation (FEATURE_2611_35 D1 · D2 · D5 · D6 · D7 · D9 · D20 · D23 · D24 · D25).
+ *
+ * <p>One parcel row:
+ * <ul>
+ *   <li>day = KST date of {@code packedAt} (packed) or {@code createdAt} (pending)</li>
+ *   <li>packed → counted; its rate on that day × (1 + VAT) via {@link CarrierRate#chargeWithVat} is added, or it is
+ *       counted as unknown amount when no rate is found (D7)</li>
+ *   <li>pending → counted as unpacked (D25)</li>
+ * </ul>
+ *
+ * <p>❌ Rate lookup lives in {@link DeliveryChargeBook} and rounding in {@link CarrierRate#chargeWithVat} only — do
+ * not add a copy here.
+ */
+@Service
+@Transactional(readOnly = true)
+public class ShippingCostServiceImpl implements ShippingCostService {
+
+    private final ShipmentParcelRepository shipmentParcelRepository;
+    private final CarrierRateRepository carrierRateRepository;
+    private final PlatformCarrierCodeRepository platformCarrierCodeRepository;
+    private final BigDecimal feeVatRate;
+
+    public ShippingCostServiceImpl(ShipmentParcelRepository shipmentParcelRepository,
+                                   CarrierRateRepository carrierRateRepository,
+                                   PlatformCarrierCodeRepository platformCarrierCodeRepository,
+                                   @Value("${oclyx.pricing.fee-vat-rate:0.1}") BigDecimal feeVatRate) {
+        this.shipmentParcelRepository = shipmentParcelRepository;
+        this.carrierRateRepository = carrierRateRepository;
+        this.platformCarrierCodeRepository = platformCarrierCodeRepository;
+        this.feeVatRate = feeVatRate;
+    }
+
+    @Override
+    public ShippingCostByChannelResponse byChannel(LocalDate from, LocalDate to) {
+        Period period = period(from, to);
+        DeliveryChargeBook book = book();
+
+        Map<Long, Seller> sellers = new TreeMap<>();
+        Map<Long, Map<Long, MarketplaceAccount>> accountsBySeller = new TreeMap<>();
+        Map<Long, Tally> sellerTallies = new TreeMap<>();
+        Map<Long, Tally> accountTallies = new TreeMap<>();
+        Tally total = new Tally();
+
+        for (ShipmentParcel parcel : parcels(period)) {
+            LocalDate day = kstDay(parcel);
+            if (day == null) {
+                continue;
+            }
+            MarketplaceAccount account = parcel.getOrderShipment().getOrder().getMarketplaceAccount();
+            Seller seller = account.getSeller();
+            sellers.putIfAbsent(seller.getId(), seller);
+            accountsBySeller.computeIfAbsent(seller.getId(), id -> new TreeMap<>())
+                    .putIfAbsent(account.getId(), account);
+            Tally sellerTally = sellerTallies.computeIfAbsent(seller.getId(), id -> new Tally());
+            Tally accountTally = accountTallies.computeIfAbsent(account.getId(), id -> new Tally());
+            for (Tally tally : List.of(total, sellerTally, accountTally)) {
+                add(tally, parcel, day, book);
+            }
+        }
+
+        List<SellerRow> sellerRows = new ArrayList<>();
+        for (Map.Entry<Long, Seller> entry : sellers.entrySet()) {
+            List<ChannelRow> channelRows = new ArrayList<>();
+            for (MarketplaceAccount account : accountsBySeller.get(entry.getKey()).values()) {
+                channelRows.add(new ChannelRow(account.getId(), account.getPlatform().name(),
+                        account.getAccountAlias(), accountTallies.get(account.getId()).counts()));
+            }
+            sellerRows.add(new SellerRow(entry.getKey(), entry.getValue().getSellerName(),
+                    sellerTallies.get(entry.getKey()).counts(), channelRows));
+        }
+        return new ShippingCostByChannelResponse(total.counts(), sellerRows);
+    }
+
+    @Override
+    public List<ShippingCostDateRow> byDate(LocalDate from, LocalDate to, ShippingCostUnit unit, Long sellerId,
+                                            Long accountId) {
+        Period period = period(from, to);
+        ShippingCostUnit rowUnit = unit == null ? ShippingCostUnit.DAY : unit;
+
+        Map<String, Tally> rows = new LinkedHashMap<>();
+        if (rowUnit == ShippingCostUnit.MONTH) {
+            for (YearMonth month = YearMonth.from(period.from()); !month.isAfter(YearMonth.from(period.to()));
+                 month = month.plusMonths(1)) {
+                rows.put(month.toString(), new Tally());
+            }
+        } else {
+            for (LocalDate day = period.from(); !day.isAfter(period.to()); day = day.plusDays(1)) {
+                rows.put(day.toString(), new Tally());
+            }
+        }
+
+        DeliveryChargeBook book = book();
+        for (ShipmentParcel parcel : parcels(period)) {
+            MarketplaceAccount account = parcel.getOrderShipment().getOrder().getMarketplaceAccount();
+            if (sellerId != null && !Objects.equals(account.getSeller().getId(), sellerId)) {
+                continue;
+            }
+            if (accountId != null && !Objects.equals(account.getId(), accountId)) {
+                continue;
+            }
+            LocalDate day = kstDay(parcel);
+            if (day == null) {
+                continue;
+            }
+            String key = rowUnit == ShippingCostUnit.MONTH ? YearMonth.from(day).toString() : day.toString();
+            Tally tally = rows.get(key);
+            if (tally != null) {
+                add(tally, parcel, day, book);
+            }
+        }
+
+        List<ShippingCostDateRow> result = new ArrayList<>();
+        rows.forEach((key, tally) -> result.add(new ShippingCostDateRow(key, tally.counts())));
+        return result;
+    }
+
+    private Period period(LocalDate from, LocalDate to) {
+        LocalDate end = to != null ? to : LocalDate.now(SyncWindow.KST);
+        LocalDate start = from != null ? from : end.withDayOfMonth(1);
+        if (start.isAfter(end)) {
+            throw new IllegalArgumentException("조회 시작일이 종료일보다 늦습니다");
+        }
+        return new Period(start, end);
+    }
+
+    private List<ShipmentParcel> parcels(Period period) {
+        return shipmentParcelRepository.findForShippingCost(ParcelStatus.PACKED, ParcelStatus.PENDING,
+                ParcelTimes.kstDayStartAsUtc(period.from()),
+                ParcelTimes.kstDayStartAsUtc(period.to().plusDays(1)));
+    }
+
+    private DeliveryChargeBook book() {
+        return DeliveryChargeBook.of(platformCarrierCodeRepository.findAllWithCarrier(),
+                carrierRateRepository.findAllWithCarrier());
+    }
+
+    private static LocalDate kstDay(ShipmentParcel parcel) {
+        LocalDateTime utc = parcel.getStatus() == ParcelStatus.PACKED ? parcel.getPackedAt() : parcel.getCreatedAt();
+        LocalDateTime kst = ParcelTimes.utcToKst(utc);
+        return kst == null ? null : kst.toLocalDate();
+    }
+
+    private void add(Tally tally, ShipmentParcel parcel, LocalDate day, DeliveryChargeBook book) {
+        if (parcel.getStatus() == ParcelStatus.PACKED) {
+            tally.packedCount++;
+            book.costOn(parcel.getOrderShipment().getOrder().getPlatform(), parcel.getCarrierCode(), day)
+                    .ifPresentOrElse(
+                            cost -> tally.amount = tally.amount.add(CarrierRate.chargeWithVat(cost, feeVatRate)),
+                            () -> tally.unknownAmountCount++);
+        } else if (parcel.getStatus() == ParcelStatus.PENDING) {
+            tally.unpackedCount++;
+        }
+    }
+
+    private record Period(LocalDate from, LocalDate to) {
+    }
+
+    /** Mutable running counts of one row — turned into {@link ShippingCostCounts} at the end. */
+    private static final class Tally {
+        private int packedCount;
+        private BigDecimal amount = BigDecimal.ZERO;
+        private int unknownAmountCount;
+        private int unpackedCount;
+
+        ShippingCostCounts counts() {
+            return new ShippingCostCounts(packedCount, amount, unknownAmountCount, unpackedCount);
+        }
+    }
+}
