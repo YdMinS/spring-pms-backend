@@ -184,7 +184,9 @@ public class OrderDetailServiceImpl implements OrderDetailService {
                     ParcelTimes.utcToKst(parcel.getPackedAt()),
                     packed && parcel.getBoxPackage() != null ? parcel.getBoxPackage().getType() : null,
                     packed && parcel.getBoxPackage() != null ? parcel.getBoxPackage().getId() : null,
-                    packed ? items(itemsByParcel.getOrDefault(parcel.getId(), List.of())) : List.of()));
+                    packed ? items(itemsByParcel.getOrDefault(parcel.getId(), List.of())) : List.of(),
+                    parcel.getOrderShipment().getId(),
+                    parcel.isRepresentative()));
         }
         return views;
     }

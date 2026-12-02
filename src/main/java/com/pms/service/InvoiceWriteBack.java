@@ -10,9 +10,13 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The local records around an invoice send that every marketplace shares (FEATURE_2610_23 / D21) — the
@@ -73,6 +77,7 @@ public class InvoiceWriteBack {
      *
      * <p>⚠️ 전송 성공 여부와 무관하게 저장한다(송장은 이미 발급됐고 작업자는 그걸 들고 싼다).
      * ⚠️ 여기서 던지면 안 된다 — 박스 저장 실패가 발송처리를 막으면 안 된다.
+     * The first invoice (the one sent to the marketplace) is flagged representative (FEATURE_2611_35 D27).
      */
     public void recordParcels(String orderId, List<OrderLine> lines, List<String> invoiceNumbers,
                               Map<Platform, String> carrierCodeCache) {
@@ -96,11 +101,112 @@ public class InvoiceWriteBack {
             OrderShipment shipment = shipmentsById.values().iterator().next();
             Platform platform = lines.get(0).getOrder().getMarketplaceAccount().getPlatform();
             String carrierCode = carrierCodeQuietly(platform, carrierCodeCache);
-            for (String invoiceNumber : invoiceNumbers) {
-                shipmentParcelRecorder.record(shipment, invoiceNumber, carrierCode, null);
+            for (int i = 0; i < invoiceNumbers.size(); i++) {
+                String invoiceNumber = invoiceNumbers.get(i);
+                if (i == 0) {
+                    shipmentParcelRecorder.recordRepresentative(shipment, invoiceNumber, carrierCode, null);
+                } else {
+                    shipmentParcelRecorder.record(shipment, invoiceNumber, carrierCode, null);
+                }
             }
         } catch (Exception e) {
             log.warn("발송처리 실물 박스 저장 실패(전송은 계속): orderId={}", orderId, e);
+        }
+    }
+
+    /**
+     * Records the physical boxes of the reserved invoices that were just sent, per delivery bundle
+     * (FEATURE_2611_35 D13 · D31 · R19).
+     *
+     * <p>Per order: its bundles = the bundles of all its lines ({@code findByExternalOrderId}). The order is recorded
+     * only when every one of those bundles succeeded in this call and no invoice number appears in two of their
+     * reserved lists (even a partial overlap) — then each bundle gets its first invoice as the representative and the
+     * rest as extras, with the reserved carrier. Otherwise (or with no bundle) the order is skipped: its representative
+     * comes from the next sync (D28 · D29) and its extras from 「나머지 상자 송장 추가」 (D14).
+     *
+     * <p>⚠️ Never throws — the invoice is already registered at the marketplace.
+     */
+    public void recordReservedParcels(Collection<ReservedInvoice> invoices, Collection<Long> succeededShipmentIds,
+                                      Map<Long, List<OrderLine>> linesByShipment) {
+        try {
+            Map<String, List<ReservedInvoice>> invoicesByOrder = new LinkedHashMap<>();
+            for (ReservedInvoice reserved : invoices) {
+                invoicesByOrder.computeIfAbsent(reserved.externalOrderId(), k -> new ArrayList<>()).add(reserved);
+            }
+            Set<Long> succeeded = new HashSet<>(succeededShipmentIds);
+            for (Map.Entry<String, List<ReservedInvoice>> entry : invoicesByOrder.entrySet()) {
+                String orderId = entry.getKey();
+                Map<Long, ReservedInvoice> reservedByShipment = new LinkedHashMap<>();
+                entry.getValue().forEach(r -> reservedByShipment.putIfAbsent(r.orderShipmentId(), r));
+                Set<Long> orderShipmentIds = new LinkedHashSet<>();
+                for (OrderLine line : orderLineRepository.findByExternalOrderId(orderId)) {
+                    if (line.getOrderShipment() != null && line.getOrderShipment().getId() != null) {
+                        orderShipmentIds.add(line.getOrderShipment().getId());
+                    }
+                }
+                if (orderShipmentIds.isEmpty() || !allSentWithoutSharedInvoice(orderShipmentIds, succeeded,
+                        reservedByShipment)) {
+                    log.warn("reserved parcels skipped — order bundles not all sent or sharing an invoice number: "
+                            + "orderId={} (FEATURE_2611_35 D31)", orderId);
+                    continue;
+                }
+                for (Long shipmentId : orderShipmentIds) {
+                    ReservedInvoice reserved = reservedByShipment.get(shipmentId);
+                    List<OrderLine> lines = linesByShipment.get(shipmentId);
+                    List<String> numbers = reserved.invoiceNumbers();
+                    if (lines == null || lines.isEmpty() || numbers == null || numbers.isEmpty()) {
+                        continue;
+                    }
+                    OrderShipment shipment = lines.get(0).getOrderShipment();
+                    shipmentParcelRecorder.recordRepresentative(shipment, numbers.get(0), reserved.carrierCode(), null);
+                    if (numbers.size() > 1) {
+                        shipmentParcelRecorder.recordExtras(shipment, numbers.subList(1, numbers.size()),
+                                reserved.carrierCode(), null);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.warn("reserved parcels not recorded (invoice already sent): shipments={}", succeededShipmentIds, e);
+        }
+    }
+
+    /** Every bundle succeeded in this call and no invoice number is in two bundles' lists (D31). */
+    private static boolean allSentWithoutSharedInvoice(Set<Long> orderShipmentIds, Set<Long> succeeded,
+                                                       Map<Long, ReservedInvoice> reservedByShipment) {
+        Set<String> seen = new HashSet<>();
+        for (Long shipmentId : orderShipmentIds) {
+            ReservedInvoice reserved = reservedByShipment.get(shipmentId);
+            if (!succeeded.contains(shipmentId) || reserved == null) {
+                return false;
+            }
+            Set<String> own = new HashSet<>();
+            for (String raw : reserved.invoiceNumbers() == null ? List.<String>of() : reserved.invoiceNumbers()) {
+                String invoice = InvoiceNumbers.normalize(raw);
+                if (invoice != null && !invoice.isEmpty()) {
+                    own.add(invoice);
+                }
+            }
+            for (String invoice : own) {
+                if (!seen.add(invoice)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Records the extra box labels of a single manual shipment — kept only here, never sent to the marketplace
+     * (FEATURE_2611_35 D3 · D12).
+     *
+     * <p>⚠️ Never throws — the shipment goes on.
+     */
+    public void recordExtraParcels(OrderShipment shipment, List<String> invoiceNumbers, String carrierCode) {
+        try {
+            shipmentParcelRecorder.recordExtras(shipment, invoiceNumbers, carrierCode, null);
+        } catch (Exception e) {
+            log.warn("extra parcels not recorded (shipment continues): shipment={}",
+                    shipment == null ? null : shipment.getId(), e);
         }
     }
 

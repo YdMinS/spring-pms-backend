@@ -30,6 +30,9 @@ import java.util.List;
  * LotteON invoice-update window (line id + {@code procSeq} of the record list). Not used by other marketplaces nor by
  * a LotteON registration (before shipping).
  *
+ * <p>{@code extraInvoiceNumbers} = the extra box labels kept only here, never sent to the marketplace
+ * (FEATURE_2611_35 D3); refused with an 11st {@code SPLIT} (D12).
+ *
  * <p>Record → accessors are generated (no Lombok).
  */
 public record ManualShipmentRequest(
@@ -41,7 +44,9 @@ public record ManualShipmentRequest(
         @Size(max = 10, message = "보내는 방식은 10자 이하여야 합니다") String mode,
         List<Long> orderItemIds,
         @Valid List<Split> splits,
-        @Valid List<RecordChoice> records) {
+        @Valid List<RecordChoice> records,
+        List<@NotBlank(message = "송장번호는 필수입니다")
+             @Size(max = 50, message = "송장번호는 50자 이하여야 합니다") String> extraInvoiceNumbers) {
 
     /** {@code mode} values (FEATURE_2610_17 / D64). */
     public static final String MODE_ALL = "ALL";
@@ -57,6 +62,12 @@ public record ManualShipmentRequest(
     public ManualShipmentRequest(Long orderItemId, String deliveryCompanyCode, String invoiceNumber, String mode,
                                  List<Long> orderItemIds, List<Split> splits) {
         this(orderItemId, deliveryCompanyCode, invoiceNumber, mode, orderItemIds, splits, null);
+    }
+
+    /** The request before FEATURE_2611_35 — no extra invoices. */
+    public ManualShipmentRequest(Long orderItemId, String deliveryCompanyCode, String invoiceNumber, String mode,
+                                 List<Long> orderItemIds, List<Split> splits, List<RecordChoice> records) {
+        this(orderItemId, deliveryCompanyCode, invoiceNumber, mode, orderItemIds, splits, records, null);
     }
 
     /** One invoice of a {@code SPLIT} send. */

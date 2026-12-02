@@ -23,6 +23,8 @@ import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -241,6 +243,8 @@ public class LotteonShipmentInvoiceAdapter implements ShipmentInvoiceAdapter {
         Map<Long, LotteonOrderLine> mirrors = mirrorsOf(new ArrayList<>(bundle.values()));
         List<RecordOutcome> outcomes = new ArrayList<>();
         List<FailedBox> failed = new ArrayList<>();
+        Set<String> editedRecords = new HashSet<>();
+        Set<String> editedOldInvoices = new LinkedHashSet<>();
         int succeeded = 0;
         for (RecordChoice choice : choices) {
             String procSeq = choice.procSeq() == null ? null : choice.procSeq().trim();
@@ -264,6 +268,10 @@ public class LotteonShipmentInvoiceAdapter implements ShipmentInvoiceAdapter {
                     : modifyOne(account, mirror, record, oldInvoice, carrierCode, invoiceNumber, boxId);
             if (failure == null) {
                 succeeded++;
+                editedRecords.add(key(mirror.getOdSeq(), LotteonOrderRows.text(record, "procSeq")));
+                if (oldInvoice != null) {
+                    editedOldInvoices.add(oldInvoice);
+                }
                 outcomes.add(new RecordOutcome(choice.orderItemId(), choice.procSeq(), oldInvoice, true, null));
             } else {
                 failed.add(failure);
@@ -271,6 +279,9 @@ public class LotteonShipmentInvoiceAdapter implements ShipmentInvoiceAdapter {
                         failure.message()));
             }
         }
+        // FEATURE_2611_35 D26: only the old invoice of the records actually edited, and only when no other record of the bundle still uses it
+        retireEditedInvoices(anchor, states, bundle.values(), mirrors, editedRecords, editedOldInvoices,
+                invoiceNumber);
         log.info("롯데ON 송장 수정: orderId={} box={} records={} succeeded={}", externalOrderId, boxId,
                 choices.size(), succeeded);
         return new ManualShipmentResult(externalOrderId, boxId, MODE_UPDATE, choices.size(), succeeded, failed, null,
@@ -322,10 +333,53 @@ public class LotteonShipmentInvoiceAdapter implements ShipmentInvoiceAdapter {
         return lines.isEmpty() ? List.of(anchor) : lines;
     }
 
+    /**
+     * FEATURE_2611_35 D26 · R21: retires each edited old invoice that differs from the new one and that no other
+     * (not edited this time) [140] record of the bundle's lines still carries. A failure is only logged.
+     */
+    private void retireEditedInvoices(OrderLine anchor, List<JsonNode> states, Collection<OrderLine> bundle,
+                                      Map<Long, LotteonOrderLine> mirrors, Set<String> editedRecords,
+                                      Set<String> editedOldInvoices, String invoiceNumber) {
+        String newInvoice = InvoiceNumbers.normalize(invoiceNumber);
+        for (String oldInvoice : editedOldInvoices) {
+            String old = InvoiceNumbers.normalize(oldInvoice);
+            if (old == null || old.isEmpty() || old.equals(newInvoice)
+                    || stillUsed(old, states, bundle, mirrors, editedRecords)) {
+                continue;
+            }
+            try {
+                shipmentParcelRecorder.retireRepresentative(anchor.getOrderShipment(), old);
+            } catch (Exception e) {
+                log.warn("LotteON invoice update: old representative not retired: orderId={} invoice={}",
+                        anchor.getOrder().getExternalOrderId(), old, e);
+            }
+        }
+    }
+
+    /** Whether a record of the bundle that was not edited this time still carries {@code invoice}. */
+    private static boolean stillUsed(String invoice, List<JsonNode> states, Collection<OrderLine> bundle,
+                                     Map<Long, LotteonOrderLine> mirrors, Set<String> editedRecords) {
+        for (OrderLine line : bundle) {
+            LotteonOrderLine mirror = mirrors.get(line.getId());
+            if (mirror == null) {
+                continue;
+            }
+            for (JsonNode record : LotteonOrderRows.shipmentRecords(states, mirror.getOdSeq())) {
+                if (editedRecords.contains(key(mirror.getOdSeq(), LotteonOrderRows.text(record, "procSeq")))) {
+                    continue;
+                }
+                if (invoice.equals(InvoiceNumbers.normalize(LotteonOrderRows.text(record, "invcNo")))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     /** The physical box before sending — a failure is only logged (the invoice still goes out). */
     private void recordParcel(OrderLine anchor, String invoiceNumber, String carrierCode) {
         try {
-            shipmentParcelRecorder.record(anchor.getOrderShipment(), invoiceNumber, carrierCode, null);
+            shipmentParcelRecorder.recordRepresentative(anchor.getOrderShipment(), invoiceNumber, carrierCode, null);
         } catch (Exception e) {
             log.warn("롯데ON 단건 발송처리 실물 박스 저장 실패(전송은 계속): orderId={}",
                     anchor.getOrder().getExternalOrderId(), e);

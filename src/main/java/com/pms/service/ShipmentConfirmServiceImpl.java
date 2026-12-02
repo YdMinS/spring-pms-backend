@@ -71,6 +71,9 @@ public class ShipmentConfirmServiceImpl implements ShipmentConfirmService {
     public static final String INTERNAL_STAGE_MANUAL_MESSAGE =
             "내부 단계 주문은 여기서 발송처리할 수 없습니다. 「송장」에 송장을 저장한 뒤 출고관리의 [저장된 송장으로 발송]을 누르세요";
 
+    /** FEATURE_2611_35 R6: an 11st split send takes no extra box labels (D12). */
+    public static final String SPLIT_EXTRA_MESSAGE = "나눠 보내기에는 나머지 상자 송장을 넣을 수 없습니다";
+
     private final OrderLineRepository orderLineRepository;
     private final CarrierCodeService carrierCodeService;
     private final OrderAcknowledgeService orderAcknowledgeService;
@@ -177,13 +180,23 @@ public class ShipmentConfirmServiceImpl implements ShipmentConfirmService {
     public ManualShipmentResult confirmManual(ManualShipmentRequest request) {
         // 하이픈·공백 제거(쿠팡이 거부한다) — 저장·전송이 같은 값이 되도록 진입부에서 한 번만 한다.
         String invoiceNumber = InvoiceNumbers.normalizeRequired(request.invoiceNumber());   // D15
+        boolean hasExtras = request.extraInvoiceNumbers() != null && !request.extraInvoiceNumbers().isEmpty();
+        if (ManualShipmentRequest.MODE_SPLIT.equals(request.mode()) && hasExtras) {
+            throw new IllegalArgumentException(SPLIT_EXTRA_MESSAGE);
+        }
         // 1) 앵커 라인 — account 를 eager 로 읽는 finder 만 사용(open-in-view=false)
         OrderLine anchor = orderLineRepository.findWithAccountAndSellerById(request.orderItemId())
                 .orElseThrow(() -> new IllegalArgumentException("주문 라인을 찾을 수 없습니다"));
         MarketplaceAccount account = anchor.getOrder().getMarketplaceAccount();
         ShipmentInvoiceAdapter adapter = adapterFor(account.getPlatform())
                 .orElseThrow(() -> new IllegalArgumentException("쿠팡 · 11번가 · 롯데ON 주문만 발송처리할 수 있습니다"));     // D7 · FEATURE_2610_17 / D2
-        return adapter.shipManual(request, anchor, account, invoiceNumber);
+        ManualShipmentResult result = adapter.shipManual(request, anchor, account, invoiceNumber);
+        // FEATURE_2611_35 D3: extra box labels stay here only, whether or not the send succeeded (an adapter throw = none)
+        if (hasExtras) {
+            invoiceWriteBack.recordExtraParcels(anchor.getOrderShipment(), request.extraInvoiceNumbers(),
+                    carrierCodeService.validateDeliveryCompanyCode(request.deliveryCompanyCode(), account.getPlatform()));
+        }
+        return result;
     }
 
     @Override
@@ -233,19 +246,8 @@ public class ShipmentConfirmServiceImpl implements ShipmentConfirmService {
             failed.putAll(sent.failedReasons());
         });
 
-        // 🔴 실물 박스는 송장 등록이 성공한 뒤에 만든다(D22) — 저장된 택배사 코드로(D27), 규칙은 recordParcels 그대로(2609_40 D30 다중 묶음 가드 포함).
-        Set<String> recordedOrders = new HashSet<>();
-        for (Long shipmentId : succeeded) {
-            ReservedInvoice reserved = byShipmentId.get(shipmentId);
-            if (!recordedOrders.add(reserved.externalOrderId())) {
-                continue;
-            }
-            Map<Platform, String> carrierCodeCache = new EnumMap<>(Platform.class);
-            carrierCodeCache.put(platformOf(linesByShipment.get(shipmentId)), reserved.carrierCode());
-            invoiceWriteBack.recordParcels(reserved.externalOrderId(),
-                    orderLineRepository.findByExternalOrderId(reserved.externalOrderId()),
-                    reserved.invoiceNumbers(), carrierCodeCache);
-        }
+        // 🔴 Physical boxes only after the invoice registration succeeded (D22), per delivery bundle with the stored carrier (D27); an order is skipped unless all its bundles were sent and no invoice number appears in two bundles (FEATURE_2611_35 D31 · R19)
+        invoiceWriteBack.recordReservedParcels(byShipmentId.values(), succeeded, linesByShipment);
         log.info("예약 송장 등록: shipments={} succeeded={} failed={}", byShipmentId.size(), succeeded.size(), failed.size());
         return new ReservedInvoiceResult(succeeded, failed);
     }

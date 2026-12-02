@@ -26,6 +26,9 @@ public interface ShipmentParcelRepository extends JpaRepository<ShipmentParcel, 
     /** 그 배송 묶음의 현재 박스 수 — 다음 {@code parcel_seq} 는 이 값 + 1 이다. */
     long countByOrderShipment_Id(Long orderShipmentId);
 
+    /** The bundle's row with the largest {@code parcel_seq} — the next one is that + 1 (FEATURE_2611_35 R18). */
+    Optional<ShipmentParcel> findTopByOrderShipment_IdOrderByParcelSeqDesc(Long orderShipmentId);
+
     List<ShipmentParcel> findByOrderShipment_IdOrderByParcelSeqAsc(Long orderShipmentId);
 
     // ── 포장 콘솔 (FEATURE_2609_40 / 03) ──────────────────────────────────────
