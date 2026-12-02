@@ -2,7 +2,9 @@ package com.pms.domain;
 
 import jakarta.persistence.*;
 import lombok.*;
+import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.annotations.TenantId;
+import org.hibernate.type.SqlTypes;
 
 import java.time.LocalDateTime;
 import java.util.Arrays;
@@ -13,6 +15,7 @@ import java.util.List;
  *
  * <p>🔴 예약 대기 중 송장은 여기에만 있다 — {@code shipment_parcel} 은 쿠팡 송장 등록이 <b>성공한 뒤</b>에 만든다(D22).
  * <p>{@code invoiceNumbers} = 결과 파일 송장을 쉼표로 이은 값. 첫 번째가 쿠팡에 올리는 대표 송장이다(2609_40 D8).
+ * Also the 「나머지 상자 송장」 saved in the 「송장」 editor, after the representative (FEATURE_2611_35 D13 · R7).
  * <p>🔴 {@code reservedShipment} null = 예약 없이 송장만 보관한 행({@link ReservedItemResult#STORED}, D18). 배송 묶음 1개의
  * 현재 송장 = 결과가 STORED·PENDING·FAILED 인 행 1개다(02 {@code ReservedShipmentServiceImpl.liveItems}).
  */
@@ -47,7 +50,8 @@ public class ReservedShipmentItem extends BaseEntity {
     @Column(name = "carrier_code", nullable = false, length = 50)
     private String carrierCode;
 
-    @Column(name = "invoice_numbers", nullable = false, length = 1000)
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR)
+    @Column(name = "invoice_numbers", nullable = false)
     private String invoiceNumbers;
 
     @Enumerated(EnumType.STRING)

@@ -19,10 +19,12 @@ import com.pms.repository.ProductListingOptionRepository;
 import com.pms.repository.ShipmentParcelRepository;
 import com.pms.service.CarrierCodeService;
 import com.pms.service.ShipmentParcelRecorder;
+import com.pms.service.ShipmentParcelRemover;
 import com.pms.service.coupang.OrderUpserter.UpsertCount;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -38,6 +40,7 @@ import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 /**
@@ -68,6 +71,8 @@ class OrderUpserterParcelTest {
     private CarrierCodeService carrierCodeService;
     @Mock
     private ShipmentParcelRepository shipmentParcelRepository;
+    @Mock
+    private ShipmentParcelRemover shipmentParcelRemover;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -79,7 +84,8 @@ class OrderUpserterParcelTest {
     void setUp() {
         upserter = new OrderUpserter(orderRepository, orderShipmentRepository, orderLineRepository,
                 coupangOrderLineRepository, productListingOptionRepository, carrierCodeService,
-                new ShipmentParcelRecorder(shipmentParcelRepository));
+                new ShipmentParcelRecorder(shipmentParcelRepository,
+                        shipmentParcelRemover));
 
         account = MarketplaceAccountFixture.coupangStubBuilder("A00012345", null)
                 .id(1L).platform(Platform.COUPANG).isActive(true).build();
@@ -112,10 +118,10 @@ class OrderUpserterParcelTest {
                     parcels.add(parcel);
                     return parcel;
                 });
-        lenient().when(shipmentParcelRepository.countByOrderShipment_Id(any()))
+        lenient().when(shipmentParcelRepository.findTopByOrderShipment_IdOrderByParcelSeqDesc(any()))
                 .thenAnswer(i -> parcels.stream()
                         .filter(p -> Objects.equals(p.getOrderShipment().getId(), i.getArgument(0)))
-                        .count());
+                        .max(java.util.Comparator.comparing(ShipmentParcel::getParcelSeq)));
         lenient().when(shipmentParcelRepository.findByOrderShipment_IdAndInvoiceNumber(any(), anyString()))
                 .thenAnswer(i -> parcels.stream()
                         .filter(p -> Objects.equals(p.getOrderShipment().getId(), i.getArgument(0))
@@ -171,7 +177,7 @@ class OrderUpserterParcelTest {
         parcels.add(ShipmentParcel.builder()
                 .orderShipment(OrderShipment.builder().id(SHIPMENT_ID).externalShipmentId(BOX_ID).build())
                 .invoiceNumber("123456789012").parcelSeq(1).status(ParcelStatus.PACKED)
-                .carrierCode("HANJIN").build());
+                .carrierCode("HANJIN").representative(true).build());
 
         upserter.upsertBox(account, box(boxWithInvoice("123456789012", "CJ대한통운")));
 
@@ -196,6 +202,40 @@ class OrderUpserterParcelTest {
         assertThat(parcels).isEmpty();
     }
 
+    /** FEATURE_2611_35 D26 · D28: a new Coupang invoice replaces an unpacked old representative (deleted). */
+    @Test
+    void testSyncReplacesOldPendingRepresentative() {
+        givenOldRepresentative(ParcelStatus.PENDING);
+        given(carrierCodeService.findCodeByName("CJ대한통운", Platform.COUPANG)).willReturn(Optional.of("CJGLS"));
+
+        upserter.upsertBox(account, box(boxWithInvoice("222222222222", "CJ대한통운")));
+
+        ShipmentParcel created = parcels.stream()
+                .filter(p -> p.getInvoiceNumber().equals("222222222222")).findFirst().orElseThrow();
+        assertThat(created.isRepresentative()).isTrue();
+        assertThat(created.getCarrierCode()).isEqualTo("CJGLS");
+        ArgumentCaptor<ShipmentParcel> removed = ArgumentCaptor.forClass(ShipmentParcel.class);
+        verify(shipmentParcelRemover, times(1)).remove(removed.capture());
+        assertThat(removed.getValue().getInvoiceNumber()).isEqualTo("111111111111");
+    }
+
+    /** FEATURE_2611_35 D26: a packed old representative is kept, only unflagged. */
+    @Test
+    void testSyncKeepsPackedOldRepresentativeUnflagged() {
+        givenOldRepresentative(ParcelStatus.PACKED);
+        given(carrierCodeService.findCodeByName("CJ대한통운", Platform.COUPANG)).willReturn(Optional.of("CJGLS"));
+
+        upserter.upsertBox(account, box(boxWithInvoice("222222222222", "CJ대한통운")));
+
+        ArgumentCaptor<ShipmentParcel> saved = ArgumentCaptor.forClass(ShipmentParcel.class);
+        verify(shipmentParcelRepository, atLeastOnce()).save(saved.capture());
+        List<ShipmentParcel> oldSaves = saved.getAllValues().stream()
+                .filter(p -> p.getInvoiceNumber().equals("111111111111")).toList();
+        assertThat(oldSaves).hasSize(1);
+        assertThat(oldSaves.get(0).isRepresentative()).isFalse();
+        verify(shipmentParcelRemover, never()).remove(any());
+    }
+
     /** 송장이 없는 박스는 아무것도 만들지 않는다(아직 발송 전). */
     @Test
     void testSyncCreatesNothingWhenInvoiceMissing() {
@@ -206,6 +246,18 @@ class OrderUpserterParcelTest {
     }
 
     // ---- fixtures -------------------------------------------------------------------------------
+
+    /** Old representative {@code 111111111111} (seq 1); the bundle's rows come back from {@code parcels} by seq. */
+    private void givenOldRepresentative(ParcelStatus status) {
+        parcels.add(ShipmentParcel.builder()
+                .orderShipment(OrderShipment.builder().id(SHIPMENT_ID).externalShipmentId(BOX_ID).build())
+                .invoiceNumber("111111111111").parcelSeq(1).status(status).representative(true).build());
+        given(shipmentParcelRepository.findByOrderShipment_IdOrderByParcelSeqAsc(SHIPMENT_ID))
+                .willAnswer(i -> parcels.stream()
+                        .filter(p -> Objects.equals(p.getOrderShipment().getId(), SHIPMENT_ID))
+                        .sorted(java.util.Comparator.comparing(ShipmentParcel::getParcelSeq))
+                        .toList());
+    }
 
     private Order withId(Order order) {
         return order.getId() != null ? order : order.toBuilder().id(10L).build();

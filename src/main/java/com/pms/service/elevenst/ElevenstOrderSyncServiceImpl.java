@@ -14,6 +14,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -23,7 +24,8 @@ import java.util.Map;
  * <ul>
  *   <li>Orders: last 14 days as two 7-day windows (11st order lists accept 7 days at most) — QUICK = 1772 reserved
  *       paid · 1876 paid · 1635 preparing; RECONCILE adds 6897 shipping · 1727 delivered. The window ends now (KST).
- *       1772 goes first so 1876 wins when a line is in both (D67 · D69).</li>
+ *       1772 goes first so 1876 wins when a line is in both (D67 · D69). The 6897 · 1727 rows of one round also feed
+ *       {@link ElevenstOrderUpserter#syncInvoices} (FEATURE_2611_35 R11).</li>
  *   <li>Cancels: 1639 · 1642 · 1724 over the last 14 days in one window.</li>
  * </ul>
  *
@@ -111,12 +113,24 @@ public class ElevenstOrderSyncServiceImpl implements ElevenstOrderSyncService {
     private UpsertCount loadOrders(MarketplaceAccount account, OrderSyncPreset preset, LocalDateTime now) {
         List<ElevenstOrderList> lists = (preset == OrderSyncPreset.RECONCILE) ? RECONCILE_LISTS : QUICK_LISTS;
         UpsertCount total = UpsertCount.empty();
+        List<Map<String, String>> invoiceRows = new ArrayList<>();
         for (ElevenstOrderList list : lists) {
             for (int back = SYNC_DAYS; back > 0; back -= ORDER_WINDOW_DAYS) {
                 LocalDateTime from = now.minusDays(back);
                 LocalDateTime to = now.minusDays(back - ORDER_WINDOW_DAYS);
                 List<Map<String, String>> rows = orderApi.listByMinute(account, list.path(), "ordPrdSeq", from, to);
                 total = total.plus(orderUpserter.upsertRows(account, list, rows));
+                if (!list.createsLines()) {
+                    invoiceRows.addAll(rows);
+                }
+            }
+        }
+        if (!invoiceRows.isEmpty()) {
+            try {
+                orderUpserter.syncInvoices(account, invoiceRows);
+            } catch (RuntimeException e) {
+                // Invoice sync never undoes the orders that landed (FEATURE_2611_35).
+                log.warn("[11st] invoice sync failed (isolated): account={}", account.getId(), e);
             }
         }
         log.info("[11st] orders loaded: account={} preset={} new={} updated={}",

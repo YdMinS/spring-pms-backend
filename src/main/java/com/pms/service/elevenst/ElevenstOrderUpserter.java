@@ -13,6 +13,8 @@ import com.pms.repository.OrderLineRepository;
 import com.pms.repository.OrderRepository;
 import com.pms.repository.OrderShipmentRepository;
 import com.pms.repository.ProductListingOptionRepository;
+import com.pms.service.CarrierCodeService;
+import com.pms.service.ShipmentParcelRecorder;
 import com.pms.service.coupang.OrderUpserter.UpsertCount;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -20,9 +22,13 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Loads 11st order list rows into the order core (orders · order_shipment · order_line) + {@code elevenst_order_line}
@@ -41,6 +47,8 @@ import java.util.Optional;
  *       Before both, 11st's own option number {@code prdStckNo} of an imported product (FEATURE_2611_12 / D25).</li>
  *   <li>D7 · D43 — only orderer / receiver names are kept; {@code raw} = {@link #RAW_FIELDS} only.</li>
  *   <li>hold / cancel quantities are not written here — {@link ElevenstCancelRequestUpserter} re-sums them (D40).</li>
+ *   <li>FEATURE_2611_35 D28 · D29 — {@link #syncInvoices} turns the {@code invcNo} of the shipping / delivered lists
+ *       into the bundle's representative invoices.</li>
  * </ul>
  *
  * <p>⚠️ {@link #upsertRows} is the commit unit; callers call it without a transaction (same rule as
@@ -71,6 +79,8 @@ public class ElevenstOrderUpserter {
     private final OrderLineRepository orderLineRepository;
     private final ElevenstOrderLineRepository elevenstOrderLineRepository;
     private final ProductListingOptionRepository productListingOptionRepository;
+    private final ShipmentParcelRecorder shipmentParcelRecorder;
+    private final CarrierCodeService carrierCodeService;
 
     /** Rows of one list call. Returns (new lines, updated lines). */
     @Transactional
@@ -80,6 +90,70 @@ public class ElevenstOrderUpserter {
             total = total.plus(upsertRow(account, list, row));
         }
         return total;
+    }
+
+    /**
+     * Makes the {@code invcNo} of one sync round's shipping / delivered rows the delivery bundles' representative
+     * invoices (FEATURE_2611_35 D28 · D29 · R10 · R11 · R20).
+     *
+     * <p>Rows are grouped by delivery bundle. A bundle whose order lines all came in this round gets
+     * {@link ShipmentParcelRecorder#syncMarketInvoices} (old representatives retired there, 「나눠 보냄」 rows kept);
+     * a bundle with only some lines only adds each number via {@link ShipmentParcelRecorder#recordRepresentative}.
+     *
+     * <p>⚠️ One mirror lookup per row is accepted (B14 exception): only the shipped / delivered lines of a 14-day window
+     * pass here, and {@code updateLine} already does the same lookup per row.
+     */
+    @Transactional
+    public void syncInvoices(MarketplaceAccount account, List<Map<String, String>> rows) {
+        Map<Long, OrderShipment> bundles = new LinkedHashMap<>();
+        Map<Long, LinkedHashSet<String>> invoices = new LinkedHashMap<>();
+        Map<Long, Set<Long>> receivedLines = new LinkedHashMap<>();
+        for (Map<String, String> row : rows) {
+            String ordNo = text(row, "ordNo");
+            String ordPrdSeq = text(row, "ordPrdSeq");
+            String invcNo = text(row, "invcNo");
+            if (ordNo == null || ordPrdSeq == null || invcNo == null) {
+                continue;
+            }
+            Optional<ElevenstOrderLine> mirror = elevenstOrderLineRepository
+                    .findByMarketplaceAccount_IdAndOrdNoAndOrdPrdSeq(account.getId(), ordNo, ordPrdSeq);
+            if (mirror.isEmpty()) {
+                continue;
+            }
+            OrderLine line = mirror.get().getOrderLine();
+            OrderShipment shipment = line.getOrderShipment();
+            if (shipment == null) {
+                continue;
+            }
+            Long bundleId = shipment.getId();
+            bundles.putIfAbsent(bundleId, shipment);
+            invoices.computeIfAbsent(bundleId, k -> new LinkedHashSet<>()).add(invcNo);
+            receivedLines.computeIfAbsent(bundleId, k -> new LinkedHashSet<>()).add(line.getId());
+        }
+        if (bundles.isEmpty()) {
+            return;
+        }
+        Map<Long, Set<Long>> bundleLines = orderLineRepository.findWithAccountByOrderShipment_IdIn(bundles.keySet())
+                .stream()
+                .collect(Collectors.groupingBy(l -> l.getOrderShipment().getId(),
+                        Collectors.mapping(OrderLine::getId, Collectors.toSet())));
+        String carrierCode = null;
+        try {
+            carrierCode = carrierCodeService.resolveDeliveryCompanyCode(Platform.ELEVENST);
+        } catch (Exception e) {
+            log.info("[11st-order] invoice carrier code unresolved (numbers only): reason={}", e.getMessage());
+        }
+        for (Map.Entry<Long, OrderShipment> bundle : bundles.entrySet()) {
+            Long bundleId = bundle.getKey();
+            boolean allLines = receivedLines.get(bundleId).containsAll(bundleLines.getOrDefault(bundleId, Set.of()));
+            if (allLines) {
+                shipmentParcelRecorder.syncMarketInvoices(bundle.getValue(), invoices.get(bundleId), carrierCode, null);
+            } else {
+                for (String invoice : invoices.get(bundleId)) {
+                    shipmentParcelRecorder.recordRepresentative(bundle.getValue(), invoice, carrierCode, null);
+                }
+            }
+        }
     }
 
     private UpsertCount upsertRow(MarketplaceAccount account, ElevenstOrderList list, Map<String, String> row) {

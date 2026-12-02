@@ -67,8 +67,6 @@ public class ReservedShipmentServiceImpl implements ReservedShipmentService {
     public static final String NOT_INTERNAL_MESSAGE = "내부 상품준비중 주문이 아닙니다";
     public static final String NO_STORED_INVOICE_MESSAGE = "저장된 송장이 없습니다";
     public static final String ALREADY_RESERVED_MESSAGE = "이미 예약된 주문입니다";
-    /** 결과 행 1개에 담는 송장 상한 — `invoice_numbers` VARCHAR(1000) ÷ (송장 60자 + 쉼표). 넘는 송장은 버리고 WARN. */
-    static final int MAX_INVOICES_PER_ITEM = 16;
     private static final long LIST_DAYS = 7;
     private static final Set<ReservedShipmentStatus> OPEN_STATUSES = EnumSet.of(
             ReservedShipmentStatus.SCHEDULED, ReservedShipmentStatus.RUNNING, ReservedShipmentStatus.STOPPED);
@@ -112,7 +110,7 @@ public class ReservedShipmentServiceImpl implements ReservedShipmentService {
         List<Long> toAwaiting = new ArrayList<>();
         for (Map.Entry<String, List<String>> entry : invoicesByOrderId.entrySet()) {
             String orderId = entry.getKey();
-            String invoices = joinInvoices(orderId, entry.getValue());
+            String invoices = String.join(",", entry.getValue());
             List<OrderLine> lines = linesByOrderId.get(orderId);
             if (lines.isEmpty()) {
                 excluded.add(new ExcludedOrder(orderId, "주문을 찾을 수 없습니다"));
@@ -288,7 +286,8 @@ public class ReservedShipmentServiceImpl implements ReservedShipmentService {
 
     @Override
     @Transactional
-    public StoredInvoiceResponse changeInvoice(Long orderShipmentId, String deliveryCompanyCode, String invoiceNumber) {
+    public StoredInvoiceResponse changeInvoice(Long orderShipmentId, String deliveryCompanyCode, String invoiceNumber,
+                                               List<String> extraInvoiceNumbers) {
         String invoice = InvoiceNumbers.normalizeRequired(invoiceNumber);
         List<OrderLine> lines = orderLineRepository.findWithAccountByOrderShipment_IdIn(List.of(orderShipmentId));
         String carrierCode = validateCarrier(deliveryCompanyCode, lines);
@@ -298,13 +297,14 @@ public class ReservedShipmentServiceImpl implements ReservedShipmentService {
             throw new IllegalArgumentException(NOT_INTERNAL_MESSAGE);
         }
         internalShipmentStageService.assertNotRunning(List.of(orderShipmentId));     // D18 — 막는 것은 실행 중뿐
+        String stored = withExtras(invoice, extraInvoiceNumbers, live);
         ReservedShipmentItem next = live != null
-                ? live.toBuilder().carrierCode(carrierCode).invoiceNumbers(invoice).build()
+                ? live.toBuilder().carrierCode(carrierCode).invoiceNumbers(stored).build()
                 : ReservedShipmentItem.builder()
                         .orderShipment(shipment)
                         .externalOrderId(lines.get(0).getOrder().getExternalOrderId())
                         .carrierCode(carrierCode)
-                        .invoiceNumbers(invoice)
+                        .invoiceNumbers(stored)
                         .progress(ReservedItemProgress.NONE)
                         .result(ReservedItemResult.STORED)
                         .build();
@@ -550,13 +550,31 @@ public class ReservedShipmentServiceImpl implements ReservedShipmentService {
         return code;
     }
 
-    private String joinInvoices(String orderId, List<String> invoices) {
-        if (invoices.size() > MAX_INVOICES_PER_ITEM) {
-            log.warn("예약 송장 상한 초과 — 앞 {}장만 저장: orderId={} invoices={}",
-                    MAX_INVOICES_PER_ITEM, orderId, invoices.size());
-            return String.join(",", invoices.subList(0, MAX_INVOICES_PER_ITEM));
+    /**
+     * The stored comma list = the representative + the extras (FEATURE_2611_35 R7). Null extras = the stored ones
+     * after the first; either way normalized, blanks · the representative · duplicates dropped.
+     */
+    private static String withExtras(String invoice, List<String> extraInvoiceNumbers, ReservedShipmentItem live) {
+        List<String> source;
+        if (extraInvoiceNumbers != null) {
+            source = extraInvoiceNumbers;
+        } else if (live != null) {
+            List<String> stored = live.invoiceNumberList();
+            source = stored.size() > 1 ? stored.subList(1, stored.size()) : List.of();
+        } else {
+            source = List.of();
         }
-        return String.join(",", invoices);
+        Set<String> extras = new LinkedHashSet<>();
+        for (String raw : source) {
+            String extra = InvoiceNumbers.normalize(raw);
+            if (extra != null && !extra.isEmpty() && !extra.equals(invoice)) {
+                extras.add(extra);
+            }
+        }
+        if (extras.isEmpty()) {
+            return invoice;
+        }
+        return invoice + "," + String.join(",", extras);
     }
 
     private ReservedShipmentItem scopedItem(Long itemId) {

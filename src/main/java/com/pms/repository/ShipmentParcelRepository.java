@@ -26,6 +26,9 @@ public interface ShipmentParcelRepository extends JpaRepository<ShipmentParcel, 
     /** 그 배송 묶음의 현재 박스 수 — 다음 {@code parcel_seq} 는 이 값 + 1 이다. */
     long countByOrderShipment_Id(Long orderShipmentId);
 
+    /** The bundle's row with the largest {@code parcel_seq} — the next one is that + 1 (FEATURE_2611_35 R18). */
+    Optional<ShipmentParcel> findTopByOrderShipment_IdOrderByParcelSeqDesc(Long orderShipmentId);
+
     List<ShipmentParcel> findByOrderShipment_IdOrderByParcelSeqAsc(Long orderShipmentId);
 
     // ── 포장 콘솔 (FEATURE_2609_40 / 03) ──────────────────────────────────────
@@ -109,4 +112,27 @@ public interface ShipmentParcelRepository extends JpaRepository<ShipmentParcel, 
                                            @Param("from") LocalDateTime from,
                                            @Param("toExclusive") LocalDateTime toExclusive,
                                            @Param("sellerId") Long sellerId);
+
+    // ── Shipping cost report (FEATURE_2611_35 / 03) ─────────────────────────
+
+    /**
+     * Parcels of the 「택배비 내역」 report, with order, account and seller in one read (FEATURE_2611_35 D9 · D25).
+     *
+     * <p>A packed parcel counts on its {@code packedAt}; a pending one on its {@code createdAt}. The upper bound is
+     * exclusive (next day 00:00). JPQL, not a native query, so the tenant filter applies.
+     */
+    @Query("""
+            select p from ShipmentParcel p
+              join fetch p.orderShipment s
+              join fetch s.order o
+              join fetch o.marketplaceAccount a
+              join fetch a.seller sel
+             where (p.status = :packed and p.packedAt >= :from and p.packedAt < :toExclusive)
+                or (p.status = :pending and p.createdAt >= :from and p.createdAt < :toExclusive)
+             order by p.id asc
+            """)
+    List<ShipmentParcel> findForShippingCost(@Param("packed") ParcelStatus packed,
+                                             @Param("pending") ParcelStatus pending,
+                                             @Param("from") LocalDateTime from,
+                                             @Param("toExclusive") LocalDateTime toExclusive);
 }

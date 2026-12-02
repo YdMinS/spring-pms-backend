@@ -191,7 +191,7 @@ public class CoupangShipmentInvoiceAdapter implements ShipmentInvoiceAdapter {
         //    묶음이 앵커로 지정돼 있으므로 D30(다중 묶음 가드)과 무관하다. 이미 있으면 건너뛴다.
         //    전송 성공 여부와 무관하게, 전송 전에 남긴다 — 송장은 이미 발급됐다.
         try {
-            shipmentParcelRecorder.record(anchor.getOrderShipment(), invoiceNumber, deliveryCompanyCode, null);
+            shipmentParcelRecorder.recordRepresentative(anchor.getOrderShipment(), invoiceNumber, deliveryCompanyCode, null);
         } catch (Exception e) {
             log.warn("단건 발송처리 실물 박스 저장 실패(전송은 계속): orderId={} box={}", externalOrderId, boxId, e);
         }
@@ -206,6 +206,16 @@ public class CoupangShipmentInvoiceAdapter implements ShipmentInvoiceAdapter {
                     request.orderItemId(), boxId, mode, e);
             return new ManualShipmentResult(externalOrderId, boxId, mode,
                     lines.size(), 0, List.of(new FailedBox(boxId, "ERROR", e.getMessage())), null);
+        }
+        // FEATURE_2611_35 D26: the edited invoice replaces the old representative
+        if (update && result.succeeded() > 0) {
+            try {
+                shipmentParcelRecorder.syncMarketInvoices(anchor.getOrderShipment(), List.of(invoiceNumber),
+                        deliveryCompanyCode, null);
+            } catch (Exception e) {
+                log.warn("invoice update: old representative not retired (send succeeded): orderId={} box={}",
+                        externalOrderId, boxId, e);
+            }
         }
         // 4) 신규 업로드 성공만 write-back(D4·D5). 수정 모드는 상태를 바꾸지 않는다.
         //    ⚠️ resultStatus 는 write-back 성공 여부와 무관하게 SHIPPED 다 — markDeparted 는 실패해도 삼킨다.

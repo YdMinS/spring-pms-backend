@@ -47,4 +47,7 @@ public interface ShipmentParcelStatusLogRepository extends JpaRepository<Shipmen
                                          @Param("toExclusive") LocalDateTime toExclusive,
                                          @Param("keyword") String keyword,
                                          @Param("invoiceKeyword") String invoiceKeyword);
+
+    /** Deletes the rows of one parcel — only {@link com.pms.service.ShipmentParcelRemover} calls it. */
+    void deleteByShipmentParcel_Id(Long shipmentParcelId);
 }

@@ -143,7 +143,8 @@ public class ReservedShipmentController {
     public ResponseEntity<ResponseDTO<StoredInvoiceResponse>> changeInvoice(
             @PathVariable Long orderShipmentId, @Valid @RequestBody ReservedInvoiceRequest request) {
         return ResponseEntity.ok(ResponseDTO.success(reservedShipmentService.changeInvoice(
-                orderShipmentId, request.deliveryCompanyCode(), request.invoiceNumber())));
+                orderShipmentId, request.deliveryCompanyCode(), request.invoiceNumber(),
+                request.extraInvoiceNumbers())));
     }
 
     @PostMapping("/stored")

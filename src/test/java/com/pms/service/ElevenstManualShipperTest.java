@@ -123,4 +123,20 @@ class ElevenstManualShipperTest {
                 eq(List.of(new SplitInvoice("111111111111", 1), new SplitInvoice("222222222222", 2))), any());
         assertThat(result.resultStatus()).isEqualTo("SHIPPED");
     }
+
+    @Test
+    void split_recordsEveryInvoiceAsSplitRepresentative() {
+        OrderLine line = line(10L, 3);
+        given(orderLineRepository.findByExternalOrderId("O1")).willReturn(List.of(line));
+        given(elevenstOrderLineRepository.findByOrderLine_IdIn(List.of(10L))).willReturn(List.of(mirror(line, "1", "N")));
+
+        shipper.ship(new ManualShipmentRequest(10L, "00034", "111111111111",
+                ManualShipmentRequest.MODE_SPLIT, List.of(10L), List.of(
+                        new ManualShipmentRequest.Split("1111-1111-1111", 1),
+                        new ManualShipmentRequest.Split("222222222222", 2))), line, account, "00034", "111111111111");
+
+        verify(shipmentParcelRecorder).recordSplitRepresentative(line.getOrderShipment(), "111111111111", "00034");
+        verify(shipmentParcelRecorder).recordSplitRepresentative(line.getOrderShipment(), "222222222222", "00034");
+        verify(shipmentParcelRecorder, never()).recordRepresentative(any(), any(), any(), any());
+    }
 }

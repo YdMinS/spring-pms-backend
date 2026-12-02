@@ -148,7 +148,7 @@ class LotteonInvoiceTest {
         assertThat(result.sentLines()).isEqualTo(2);
         assertThat(result.resultStatus()).isEqualTo("SHIPPED");
         assertThat(sentLines().get(0).get("slQty")).isEqualTo("2");
-        verify(shipmentParcelRecorder, times(1)).record(shipment, "C333", "0001", null);
+        verify(shipmentParcelRecorder, times(1)).recordRepresentative(shipment, "C333", "0001", null);
         assertThat(result.records()).isEmpty();
     }
 
@@ -187,7 +187,26 @@ class LotteonInvoiceTest {
                 new RecordOutcome(1L, "3", "B222", false, "등록 되지 않은 운송장번호 입니다."));
         assertThat(result.resultStatus()).isNull();
         verify(invoiceWriteBack, never()).markDeparted(any(), any());
-        verify(shipmentParcelRecorder, times(1)).record(shipment, "C333", "0001", null);
+        verify(shipmentParcelRecorder, times(1)).recordRepresentative(shipment, "C333", "0001", null);
+        verify(shipmentParcelRecorder, times(1)).retireRepresentative(shipment, "A111");
+        verify(shipmentParcelRecorder, never()).retireRepresentative(shipment, "B222");
+        verify(shipmentParcelRecorder, never()).syncMarketInvoices(any(), any(), any(), any());
+    }
+
+    @Test
+    void shipManual_modifyKeepsOldInvoiceStillUsedByOtherRecord() {
+        OrderLine line1 = line(1L, shipment, OrderStatus.SHIPPED, 3, 1, "물티슈");
+        given(carrierCodeService.validateDeliveryCompanyCode("0001", Platform.LOTTEON)).willReturn("0001");
+        given(orderLineRepository.findByExternalOrderId("OD1")).willReturn(List.of(line1));
+        given(lotteonOrderLineRepository.findByOrderLine_IdIn(anyList())).willReturn(List.of(mirror(line1, "1")));
+        given(lotteonOrderApi.progressStatesOfOrder(account, "OD1")).willReturn(List.of(
+                row("1", "2", "13", "A111", null, null), row("1", "3", "13", "A111", null, null)));
+        ManualShipmentRequest request = update(new RecordChoice(1L, "2"));
+
+        ManualShipmentResult result = adapter().shipManual(request, line1, account, "C333");
+
+        assertThat(result.succeeded()).isEqualTo(1);
+        verify(shipmentParcelRecorder, never()).retireRepresentative(any(), any());
     }
 
     @Test

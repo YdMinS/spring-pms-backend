@@ -34,7 +34,16 @@ public interface ReservedShipmentService {
     List<StoredInvoiceResponse> invoicesOfOrder(String externalOrderId);
 
     /** E12 — 배송 묶음 1개의 택배사·송장번호 저장(D18 🔁). 내부 단계 + (PAID 라인 OR 열린 예약 결과) 동안 언제나 — 실행 중(RUNNING)만 거절. */
-    StoredInvoiceResponse changeInvoice(Long orderShipmentId, String deliveryCompanyCode, String invoiceNumber);
+    default StoredInvoiceResponse changeInvoice(Long orderShipmentId, String deliveryCompanyCode, String invoiceNumber) {
+        return changeInvoice(orderShipmentId, deliveryCompanyCode, invoiceNumber, null);
+    }
+
+    /**
+     * E12 with the 「나머지 상자 송장」 (FEATURE_2611_35 D13 · R7): null {@code extraInvoiceNumbers} = keep the stored
+     * extras, a list = replace them.
+     */
+    StoredInvoiceResponse changeInvoice(Long orderShipmentId, String deliveryCompanyCode, String invoiceNumber,
+                                        List<String> extraInvoiceNumbers);
 
     /** E15 — 선택 라인의 「내부 상품준비중」 묶음을 저장된 송장으로 예약(D18 · D20). 파일 없음. */
     ReservationCreateResult reserveStored(List<Long> orderItemIds, LocalDateTime executeAt);
