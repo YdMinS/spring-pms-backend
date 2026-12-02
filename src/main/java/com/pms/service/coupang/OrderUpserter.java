@@ -23,6 +23,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -234,8 +235,8 @@ public class OrderUpserter {
      * <p>🔴 마켓이 주는 것은 택배사 <b>이름</b>이라 {@code carrier_catalog} 로 코드를 되찾는다. 못 찾으면
      * <b>코드만 비우고 송장번호는 저장한다</b>(D6) — 스캔에 필요한 것은 송장번호 하나다.
      *
-     * <p>🔴 이미 있는 박스는 손대지 않는다({@link ShipmentParcelRecorder}) — 동기화가 {@code PACKED} 박스의
-     * 포장 결과를 덮으면 원장과 화면이 갈라진다.
+     * <p>🔴 The box's Coupang invoice is the representative (FEATURE_2611_35 D27 · D28) — {@link ShipmentParcelRecorder#syncMarketInvoices}
+     * flags it and replaces an old representative (deleted before packing, unflagged after); a {@code PACKED} box's packing result is never overwritten
      *
      * <p>🔴 백필은 송장이 있는 <b>모든</b> 배송 묶음에 {@code PENDING} 박스를 만든다 — 이미 출고가 끝난 과거
      * 주문도 포함이다. 그래서 작업 목록은 상태가 아니라 <b>잔량</b>으로 거른다(PLAN 2609_40 D31) —
@@ -251,7 +252,7 @@ public class OrderUpserter {
             }
             String carrierName = box.path("deliveryCompanyName").asText("");
             String carrierCode = carrierCodeService.findCodeByName(carrierName, Platform.COUPANG).orElse(null);
-            shipmentParcelRecorder.record(shipment, invoiceNumber, carrierCode, carrierName);
+            shipmentParcelRecorder.syncMarketInvoices(shipment, List.of(invoiceNumber), carrierCode, carrierName);
         } catch (Exception e) {
             log.warn("[order-upsert] invoice parcel backfill failed (sync continues): orderId={}, boxId={}",
                     box.path("orderId").asText(null), box.path("shipmentBoxId").asText(null), e);

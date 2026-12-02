@@ -14,6 +14,8 @@ import com.pms.repository.OrderLineRepository;
 import com.pms.repository.OrderRepository;
 import com.pms.repository.OrderShipmentRepository;
 import com.pms.repository.ProductListingOptionRepository;
+import com.pms.service.CarrierCodeService;
+import com.pms.service.ShipmentParcelRecorder;
 import com.pms.service.coupang.OrderUpserter.UpsertCount;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -25,12 +27,15 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
@@ -46,6 +51,8 @@ class ElevenstOrderUpserterTest {
     @Mock private OrderLineRepository orderLineRepository;
     @Mock private ElevenstOrderLineRepository elevenstOrderLineRepository;
     @Mock private ProductListingOptionRepository productListingOptionRepository;
+    @Mock private ShipmentParcelRecorder shipmentParcelRecorder;
+    @Mock private CarrierCodeService carrierCodeService;
     @InjectMocks private ElevenstOrderUpserter upserter;
 
     private final MarketplaceAccount account = MarketplaceAccountFixture.elevenstStubBuilder("KEY").id(5L).build();
@@ -333,5 +340,90 @@ class ElevenstOrderUpserterTest {
 
         assertThat(savedOption()).isSameAs(linked);
         verify(productListingOptionRepository, never()).findActiveElevenstOptions(any(), any());
+    }
+
+    // ---- FEATURE_2611_35 D28 · D29: invcNo of the shipping / delivered lists → representative invoices ----------
+
+    private final OrderShipment bundle30 = OrderShipment.builder().id(30L).externalShipmentId("D30").build();
+
+    private OrderLine shippedLine(long id) {
+        return OrderLine.builder().id(id).orderShipment(bundle30).status(OrderStatus.SHIPPED)
+                .orderQty(1).cancelQty(0).holdQty(0).build();
+    }
+
+    private void givenMirror(String ordPrdSeq, OrderLine line) {
+        given(elevenstOrderLineRepository.findByMarketplaceAccount_IdAndOrdNoAndOrdPrdSeq(5L, "X", ordPrdSeq))
+                .willReturn(Optional.of(ElevenstOrderLine.builder().orderLine(line).build()));
+    }
+
+    private static Map<String, String> invoiceRow(String ordPrdSeq, String invcNo) {
+        return Map.of("ordNo", "X", "ordPrdSeq", ordPrdSeq, "invcNo", invcNo);
+    }
+
+    @Test
+    void syncInvoices_flagsInvoiceOfShippedLine() {
+        OrderLine line1 = shippedLine(1L);
+        givenMirror("1", line1);
+        given(orderLineRepository.findWithAccountByOrderShipment_IdIn(any())).willReturn(List.of(line1));
+        given(carrierCodeService.resolveDeliveryCompanyCode(Platform.ELEVENST)).willReturn("00034");
+
+        upserter.syncInvoices(account, List.of(invoiceRow("1", "123-45")));
+
+        verify(shipmentParcelRecorder, times(1)).syncMarketInvoices(
+                eq(bundle30), eq(new LinkedHashSet<>(List.of("123-45"))), eq("00034"), isNull());
+    }
+
+    @Test
+    void syncInvoices_groupsLinesOfOneBundle() {
+        OrderLine line1 = shippedLine(1L);
+        OrderLine line2 = shippedLine(2L);
+        givenMirror("1", line1);
+        givenMirror("2", line2);
+        given(orderLineRepository.findWithAccountByOrderShipment_IdIn(any())).willReturn(List.of(line1, line2));
+        given(carrierCodeService.resolveDeliveryCompanyCode(Platform.ELEVENST)).willReturn("00034");
+
+        upserter.syncInvoices(account, List.of(invoiceRow("1", "A1"), invoiceRow("2", "B2")));
+
+        verify(shipmentParcelRecorder, times(1)).syncMarketInvoices(
+                eq(bundle30), eq(new LinkedHashSet<>(List.of("A1", "B2"))), eq("00034"), isNull());
+    }
+
+    @Test
+    void syncInvoices_partialBundleOnlyAdds() {
+        OrderLine line1 = shippedLine(1L);
+        givenMirror("1", line1);
+        given(orderLineRepository.findWithAccountByOrderShipment_IdIn(any()))
+                .willReturn(List.of(line1, shippedLine(2L)));
+        given(carrierCodeService.resolveDeliveryCompanyCode(Platform.ELEVENST)).willReturn("00034");
+
+        upserter.syncInvoices(account, List.of(invoiceRow("1", "123-45")));
+
+        verify(shipmentParcelRecorder, times(1)).recordRepresentative(bundle30, "123-45", "00034", null);
+        verify(shipmentParcelRecorder, never()).syncMarketInvoices(any(), any(), any(), any());
+    }
+
+    @Test
+    void syncInvoices_skipsRowWithoutLine() {
+        given(elevenstOrderLineRepository.findByMarketplaceAccount_IdAndOrdNoAndOrdPrdSeq(any(), any(), any()))
+                .willReturn(Optional.empty());
+
+        upserter.syncInvoices(account, List.of(invoiceRow("1", "123")));
+
+        verify(shipmentParcelRecorder, never()).syncMarketInvoices(any(), any(), any(), any());
+        verify(carrierCodeService, never()).resolveDeliveryCompanyCode(any());
+    }
+
+    @Test
+    void syncInvoices_carrierCodeFailureStillSyncs() {
+        OrderLine line1 = shippedLine(1L);
+        givenMirror("1", line1);
+        given(orderLineRepository.findWithAccountByOrderShipment_IdIn(any())).willReturn(List.of(line1));
+        given(carrierCodeService.resolveDeliveryCompanyCode(Platform.ELEVENST))
+                .willThrow(new IllegalStateException("no active carrier"));
+
+        upserter.syncInvoices(account, List.of(invoiceRow("1", "123-45")));
+
+        verify(shipmentParcelRecorder, times(1)).syncMarketInvoices(
+                eq(bundle30), eq(new LinkedHashSet<>(List.of("123-45"))), isNull(), isNull());
     }
 }

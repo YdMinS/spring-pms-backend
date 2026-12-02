@@ -63,6 +63,15 @@ public class LotteonOrderSyncServiceImpl implements LotteonOrderSyncService {
             throw e;
         }
 
+        if (!progressRows.isEmpty()) {
+            try {
+                orderUpserter.syncInvoices(account, progressRows);
+            } catch (RuntimeException e) {
+                // Invoice sync never undoes the orders that landed (FEATURE_2611_35).
+                log.warn("[lotteon] invoice sync failed (isolated): account={}", account.getId(), e);
+            }
+        }
+
         int cancelUpdated;
         try {
             cancelUpdated = loadCancels(account, now);
