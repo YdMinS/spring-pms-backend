@@ -190,6 +190,10 @@ public class ShipmentConfirmServiceImpl implements ShipmentConfirmService {
         MarketplaceAccount account = anchor.getOrder().getMarketplaceAccount();
         ShipmentInvoiceAdapter adapter = adapterFor(account.getPlatform())
                 .orElseThrow(() -> new IllegalArgumentException("쿠팡 · 11번가 · 롯데ON 주문만 발송처리할 수 있습니다"));     // D7 · FEATURE_2610_17 / D2
+        // FEATURE_2612_02 D11: market-direct is Coupang only.
+        if (request.wantsMarketDirectDelivery() && account.getPlatform() != Platform.COUPANG) {
+            throw new IllegalArgumentException(MarketDirectDelivery.COUPANG_ONLY_MESSAGE);
+        }
         ManualShipmentResult result = adapter.shipManual(request, anchor, account, invoiceNumber);
         // FEATURE_2611_35 D3: extra box labels stay here only, whether or not the send succeeded (an adapter throw = none)
         if (hasExtras) {

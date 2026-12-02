@@ -44,6 +44,15 @@ public interface OrderShipmentRepository extends JpaRepository<OrderShipment, Lo
     int clearInternalStage(@Param("ids") Collection<Long> ids);
 
     /**
+     * The only write path of market_direct_delivery (FEATURE_2612_02 D6). Pass only ids read through the tenant filter
+     * (native query has none).
+     */
+    @Transactional
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query(value = "UPDATE order_shipment SET market_direct_delivery = TRUE WHERE id IN (:ids)", nativeQuery = true)
+    int markMarketDirectDelivery(@Param("ids") Collection<Long> ids);
+
+    /**
      * 계정의 지정 단계 배송 묶음 중 저장 status 가 {@code lineStatus} 인 라인이 있는 것 — 내부 접수시트
      * (FEATURE_2609_75 / D26 · D29). 호출자는 {@code OrderStatus.PAID} 만 넘긴다. 주문(결제일·주문번호)을 함께 읽는다.
      */

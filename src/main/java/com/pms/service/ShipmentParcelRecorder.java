@@ -82,7 +82,8 @@ public class ShipmentParcelRecorder {
     }
 
     /**
-     * Records the invoice sent to the marketplace as the bundle's representative (FEATURE_2611_35 D27).
+     * Records the bundle's representative invoice — the one sent to the marketplace (FEATURE_2611_35 D27), or the real
+     * invoice of a market-direct bundle (FEATURE_2612_02 D3).
      *
      * <p>An existing row only gets its flag turned on — status, carrier and packing result stay. A new row follows
      * {@link #record} with the flag on.
@@ -149,7 +150,8 @@ public class ShipmentParcelRecorder {
     }
 
     /**
-     * Makes the marketplace's invoices the bundle's representatives (FEATURE_2611_35 D26 · D28).
+     * Makes the marketplace's invoices the bundle's representatives (FEATURE_2611_35 D26 · D28). Also takes a typed
+     * real invoice for a market-direct bundle (FEATURE_2612_02 D10 · D15).
      *
      * <p>Every received number is flagged ({@link #recordRepresentative}); every other representative row is retired
      * ({@link #retireRepresentative}) — except a 「나눠 보냄」 row, which is never deleted nor unflagged here
