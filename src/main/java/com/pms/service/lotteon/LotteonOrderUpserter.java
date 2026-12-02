@@ -16,14 +16,21 @@ import com.pms.repository.OrderLineRepository;
 import com.pms.repository.OrderRepository;
 import com.pms.repository.OrderShipmentRepository;
 import com.pms.repository.ProductListingOptionRepository;
+import com.pms.service.CarrierCodeService;
+import com.pms.service.ShipmentParcelRecorder;
 import com.pms.service.coupang.OrderUpserter.UpsertCount;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Loads LotteON order rows ([209] · [140]) into the order core (orders · order_shipment · order_line) +
@@ -42,6 +49,8 @@ import java.util.Optional;
  *   <li>D12 — the listing option is filled only while empty.</li>
  *   <li>D9 · R8 — only orderer / receiver names are kept; {@code raw} = {@link #RAW_FIELDS} only.</li>
  *   <li>Cancel quantities are not written here (a later sync step owns them).</li>
+ *   <li>FEATURE_2611_35 D28 · D29 — {@link #syncInvoices} turns the [140] {@code invcNo} into the bundle's
+ *       representative invoices.</li>
  * </ul>
  *
  * <p>⚠️ {@link #upsertRows} is the commit unit; callers call it without a transaction (same rule as
@@ -73,6 +82,8 @@ public class LotteonOrderUpserter {
     private final OrderLineRepository orderLineRepository;
     private final LotteonOrderLineRepository lotteonOrderLineRepository;
     private final ProductListingOptionRepository productListingOptionRepository;
+    private final ShipmentParcelRecorder shipmentParcelRecorder;
+    private final CarrierCodeService carrierCodeService;
 
     /** Rows of one call. Returns (new lines, updated lines). */
     @Transactional
@@ -82,6 +93,73 @@ public class LotteonOrderUpserter {
             total = total.plus(upsertRow(account, row));
         }
         return total;
+    }
+
+    /**
+     * Makes the {@code invcNo} of one sync round's [140] rows the delivery bundles' representative invoices
+     * (FEATURE_2611_35 D28 · D29 · R10 · R11 · R20).
+     *
+     * <p>Rows are grouped by delivery bundle. A bundle whose order lines all came in this round gets
+     * {@link ShipmentParcelRecorder#syncMarketInvoices}; a bundle with only some lines only adds each number via
+     * {@link ShipmentParcelRecorder#recordRepresentative}.
+     *
+     * <p>⚠️ One mirror lookup per row is accepted (B14 exception): only the [140] lines of a 14-day window pass here,
+     * and {@code updateLine} already does the same lookup per row.
+     */
+    @Transactional
+    public void syncInvoices(MarketplaceAccount account, List<JsonNode> rows) {
+        Map<Long, OrderShipment> bundles = new LinkedHashMap<>();
+        Map<Long, LinkedHashSet<String>> invoices = new LinkedHashMap<>();
+        Map<Long, Set<Long>> receivedLines = new LinkedHashMap<>();
+        for (JsonNode row : rows) {
+            if (!LotteonOrderRows.isOrderDelivery(row)) {
+                continue;
+            }
+            String odNo = LotteonOrderRows.text(row, "odNo");
+            String odSeq = LotteonOrderRows.text(row, "odSeq");
+            String invcNo = LotteonOrderRows.text(row, "invcNo");
+            if (odNo == null || odSeq == null || invcNo == null) {
+                continue;
+            }
+            Optional<LotteonOrderLine> mirror =
+                    lotteonOrderLineRepository.findByMarketplaceAccount_IdAndOdNoAndOdSeq(account.getId(), odNo, odSeq);
+            if (mirror.isEmpty()) {
+                continue;
+            }
+            OrderLine line = mirror.get().getOrderLine();
+            OrderShipment shipment = line.getOrderShipment();
+            if (shipment == null) {
+                continue;
+            }
+            Long bundleId = shipment.getId();
+            bundles.putIfAbsent(bundleId, shipment);
+            invoices.computeIfAbsent(bundleId, k -> new LinkedHashSet<>()).add(invcNo);
+            receivedLines.computeIfAbsent(bundleId, k -> new LinkedHashSet<>()).add(line.getId());
+        }
+        if (bundles.isEmpty()) {
+            return;
+        }
+        Map<Long, Set<Long>> bundleLines = orderLineRepository.findWithAccountByOrderShipment_IdIn(bundles.keySet())
+                .stream()
+                .collect(Collectors.groupingBy(l -> l.getOrderShipment().getId(),
+                        Collectors.mapping(OrderLine::getId, Collectors.toSet())));
+        String carrierCode = null;
+        try {
+            carrierCode = carrierCodeService.resolveDeliveryCompanyCode(Platform.LOTTEON);
+        } catch (Exception e) {
+            log.info("[lotteon-order] invoice carrier code unresolved (numbers only): reason={}", e.getMessage());
+        }
+        for (Map.Entry<Long, OrderShipment> bundle : bundles.entrySet()) {
+            Long bundleId = bundle.getKey();
+            boolean allLines = receivedLines.get(bundleId).containsAll(bundleLines.getOrDefault(bundleId, Set.of()));
+            if (allLines) {
+                shipmentParcelRecorder.syncMarketInvoices(bundle.getValue(), invoices.get(bundleId), carrierCode, null);
+            } else {
+                for (String invoice : invoices.get(bundleId)) {
+                    shipmentParcelRecorder.recordRepresentative(bundle.getValue(), invoice, carrierCode, null);
+                }
+            }
+        }
     }
 
     private UpsertCount upsertRow(MarketplaceAccount account, JsonNode row) {

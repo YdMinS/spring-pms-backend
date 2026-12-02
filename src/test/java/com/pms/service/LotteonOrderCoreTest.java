@@ -43,6 +43,7 @@ import org.springframework.http.HttpStatus;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -53,6 +54,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
@@ -81,6 +83,8 @@ class LotteonOrderCoreTest {
     @Mock private LotteonOrderSyncService lotteonOrderSyncService;
     @Mock private SyncStatusRecorder syncStatusRecorder;
     @Mock private LotteonClaimSyncAdapter lotteonClaimSyncAdapter;
+    @Mock private ShipmentParcelRecorder shipmentParcelRecorder;
+    @Mock private CarrierCodeService carrierCodeService;
 
     private final MarketplaceAccount account = MarketplaceAccount.builder().id(9L).platform(Platform.LOTTEON)
             .seller(Seller.builder().id(3L).sellerName("판매자").build())
@@ -89,7 +93,7 @@ class LotteonOrderCoreTest {
 
     private LotteonOrderUpserter upserter() {
         return new LotteonOrderUpserter(orderRepository, orderShipmentRepository, orderLineRepository,
-                lotteonOrderLineRepository, productListingOptionRepository);
+                lotteonOrderLineRepository, productListingOptionRepository, shipmentParcelRecorder, carrierCodeService);
     }
 
     private LotteonOrderAcknowledgeAdapter acknowledgeAdapter() {
@@ -320,6 +324,65 @@ class LotteonOrderCoreTest {
         assertThat(rows).hasSize(1);
         assertThat(rows.get(0).orderId()).isEqualTo("OD1");
         verify(lotteonOrderUpserter, never()).upsertRows(any(), anyList());
+    }
+
+    // ---- FEATURE_2611_35 D28 · D29: [140] invcNo -> representative invoices ---------------------------------------
+
+    private static JsonNode invoiceRow(String dvRtrvDvsCd) throws Exception {
+        return JSON.readTree("{\"dvRtrvDvsCd\":\"" + dvRtrvDvsCd
+                + "\",\"odTypCd\":\"10\",\"odNo\":\"OD1\",\"odSeq\":\"1\",\"invcNo\":\"C333\"}");
+    }
+
+    @Test
+    void syncInvoices_flagsInvoiceOfDeliveryRecord() throws Exception {
+        OrderShipment bundle = shipment("OD1", "OD1-1");
+        OrderLine line1 = line(1L, bundle);
+        given(lotteonOrderLineRepository.findByMarketplaceAccount_IdAndOdNoAndOdSeq(9L, "OD1", "1"))
+                .willReturn(Optional.of(mirror(line1, "1")));
+        given(orderLineRepository.findWithAccountByOrderShipment_IdIn(any())).willReturn(List.of(line1));
+        given(carrierCodeService.resolveDeliveryCompanyCode(Platform.LOTTEON)).willReturn("0001");
+
+        upserter().syncInvoices(account, List.of(invoiceRow("DV")));
+
+        verify(shipmentParcelRecorder, times(1)).syncMarketInvoices(
+                eq(bundle), eq(new LinkedHashSet<>(List.of("C333"))), eq("0001"), isNull());
+    }
+
+    @Test
+    void syncInvoices_partialBundleOnlyAdds() throws Exception {
+        OrderShipment bundle = shipment("OD1", "OD1-G1");
+        OrderLine line1 = line(1L, bundle);
+        given(lotteonOrderLineRepository.findByMarketplaceAccount_IdAndOdNoAndOdSeq(9L, "OD1", "1"))
+                .willReturn(Optional.of(mirror(line1, "1")));
+        given(orderLineRepository.findWithAccountByOrderShipment_IdIn(any()))
+                .willReturn(List.of(line1, line(2L, bundle)));
+        given(carrierCodeService.resolveDeliveryCompanyCode(Platform.LOTTEON)).willReturn("0001");
+
+        upserter().syncInvoices(account, List.of(invoiceRow("DV")));
+
+        verify(shipmentParcelRecorder, times(1)).recordRepresentative(bundle, "C333", "0001", null);
+        verify(shipmentParcelRecorder, never()).syncMarketInvoices(any(), any(), any(), any());
+    }
+
+    @Test
+    void syncInvoices_ignoresNonDeliveryRow() throws Exception {
+        upserter().syncInvoices(account, List.of(invoiceRow("RT")));
+
+        verify(shipmentParcelRecorder, never()).syncMarketInvoices(any(), any(), any(), any());
+    }
+
+    @Test
+    void sync_passesProgressRowsToInvoiceSync() throws Exception {
+        JsonNode row = invoiceRow("DV");
+        given(lotteonOrderApi.deliveryOrders(eq(account), any(), any())).willReturn(List.of());
+        given(lotteonOrderApi.progressStates(eq(account), any(), any())).willReturn(List.of(row), List.of());
+        given(lotteonOrderUpserter.upsertRows(eq(account), anyList())).willReturn(UpsertCount.empty());
+        LotteonOrderSyncServiceImpl service = new LotteonOrderSyncServiceImpl(lotteonOrderApi, lotteonOrderUpserter,
+                lotteonCancelRequestUpserter, syncStatusRecorder, lotteonClaimSyncAdapter, List.of());
+
+        service.sync(account, OrderSyncPreset.QUICK, false);
+
+        verify(lotteonOrderUpserter, times(1)).syncInvoices(account, List.of(row));
     }
 
     private OrderShipment shipment(String orderId, String bundleId) {

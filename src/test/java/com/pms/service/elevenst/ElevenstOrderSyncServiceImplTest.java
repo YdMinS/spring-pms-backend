@@ -17,6 +17,7 @@ import org.springframework.http.HttpStatus;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
@@ -106,5 +107,24 @@ class ElevenstOrderSyncServiceImplTest {
 
         verify(syncStatusRecorder).recordPartial(eq(5L), anyString(), eq(true), eq(false));
         verify(syncStatusRecorder, never()).recordPartial(any(), anyString(), anyBoolean(), eq(true));
+    }
+
+    /** FEATURE_2611_35 R11: the shipping / delivered rows of one round go to the invoice sync once. */
+    @Test
+    void reconcile_sendsShippingAndDeliveredRowsToInvoiceSync() {
+        Map<String, String> row = Map.of("ordNo", "X", "ordPrdSeq", "1", "invcNo", "123");
+        given(orderApi.listByMinute(any(), eq(ElevenstPaths.ORDERS_SHIPPING), anyString(), any(), any()))
+                .willReturn(List.of(row));
+
+        service.sync(account, OrderSyncPreset.RECONCILE, false);
+
+        verify(orderUpserter, times(1)).syncInvoices(account, List.of(row, row));
+    }
+
+    @Test
+    void quick_neverCallsInvoiceSync() {
+        service.sync(account, OrderSyncPreset.QUICK, false);
+
+        verify(orderUpserter, never()).syncInvoices(any(), any());
     }
 }
