@@ -51,14 +51,43 @@ public record DeliveryChargeBook(Map<String, Long> carrierByPlatformCode,
         if (platform == null || platformCarrierCode == null || platformCarrierCode.isBlank() || on == null) {
             return Optional.empty();
         }
-        Long carrierId = carrierByPlatformCode.get(key(platform, platformCarrierCode));
+        Long carrierId = carrierIdOf(platform, platformCarrierCode);
         if (carrierId == null) {
+            return Optional.empty();
+        }
+        return rateOn(carrierId, on).map(CarrierRate::getCost);
+    }
+
+    /**
+     * Why {@link #costOn} is empty for the same input, or empty when it has a cost (FEATURE_2612_01 R6).
+     */
+    public Optional<UnknownAmountReason> missingReason(Platform platform, String platformCarrierCode, LocalDate on) {
+        if (platform == null || platformCarrierCode == null || platformCarrierCode.isBlank()) {
+            return Optional.of(UnknownAmountReason.CARRIER_UNKNOWN);
+        }
+        Long carrierId = carrierIdOf(platform, platformCarrierCode);
+        if (carrierId == null) {
+            return Optional.of(UnknownAmountReason.CARRIER_NOT_REGISTERED);
+        }
+        if (rateOn(carrierId, on).isEmpty()) {
+            return Optional.of(UnknownAmountReason.NO_RATE_ON_DAY);
+        }
+        return Optional.empty();
+    }
+
+    /** Our carrier of a non-blank platform code, or null when the code is not registered. */
+    private Long carrierIdOf(Platform platform, String platformCarrierCode) {
+        return carrierByPlatformCode.get(key(platform, platformCarrierCode));
+    }
+
+    /** The first sorted rate of the carrier effective on or before {@code on}; empty when {@code on} is null. */
+    private Optional<CarrierRate> rateOn(Long carrierId, LocalDate on) {
+        if (on == null) {
             return Optional.empty();
         }
         return ratesByCarrier.getOrDefault(carrierId, List.of()).stream()
                 .filter(rate -> !rate.getEffectiveDate().isAfter(on))
-                .findFirst()
-                .map(CarrierRate::getCost);
+                .findFirst();
     }
 
     private static String key(Platform platform, String code) {

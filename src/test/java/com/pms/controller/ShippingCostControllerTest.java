@@ -3,6 +3,7 @@ package com.pms.controller;
 import com.pms.common.BaseIntegrationTest;
 import com.pms.dto.response.ShippingCostByChannelResponse;
 import com.pms.dto.response.ShippingCostCounts;
+import com.pms.dto.response.ShippingCostUnknownRow;
 import com.pms.service.shipping.ShippingCostService;
 import com.pms.service.shipping.ShippingCostUnit;
 import org.junit.jupiter.api.Test;
@@ -24,6 +25,7 @@ public class ShippingCostControllerTest extends BaseIntegrationTest {
 
     private static final String BY_CHANNEL_PATH = "/api/admin/shipping-costs/by-channel";
     private static final String BY_DATE_PATH = "/api/admin/shipping-costs/by-date";
+    private static final String UNKNOWN_AMOUNTS_PATH = "/api/admin/shipping-costs/unknown-amounts";
 
     @MockBean
     private ShippingCostService shippingCostService;
@@ -69,5 +71,31 @@ public class ShippingCostControllerTest extends BaseIntegrationTest {
 
         verify(shippingCostService, times(1)).byDate(LocalDate.of(2026, 1, 1), LocalDate.of(2026, 11, 30),
                 ShippingCostUnit.MONTH, 2L, 21L);
+    }
+
+    @Test
+    public void unknownAmounts_권한_401_403() throws Exception {
+        mockMvc.perform(get(UNKNOWN_AMOUNTS_PATH))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get(UNKNOWN_AMOUNTS_PATH).header("Authorization", "Bearer " + userToken))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    public void testUnknownAmountsPassesFilters() throws Exception {
+        given(shippingCostService.unknownAmounts(LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 30), 1L, 11L))
+                .willReturn(List.of(new ShippingCostUnknownRow(3L, "2026-11-02", "A상사", "COUPANG", "본계정",
+                        "ORD-3", "INV-3", null, null, "CARRIER_UNKNOWN", "택배사 모름", true)));
+
+        mockMvc.perform(get(UNKNOWN_AMOUNTS_PATH).param("from", "2026-11-01").param("to", "2026-11-30")
+                        .param("sellerId", "1").param("accountId", "11")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].parcelId").value(3))
+                .andExpect(jsonPath("$.data[0].reason").value("CARRIER_UNKNOWN"))
+                .andExpect(jsonPath("$.data[0].carrierPickable").value(true));
+
+        verify(shippingCostService, times(1)).unknownAmounts(LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 30),
+                1L, 11L);
     }
 }

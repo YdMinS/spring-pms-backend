@@ -3,6 +3,7 @@ package com.pms.controller;
 import com.pms.dto.common.ResponseDTO;
 import com.pms.dto.response.ShippingCostByChannelResponse;
 import com.pms.dto.response.ShippingCostDateRow;
+import com.pms.dto.response.ShippingCostUnknownRow;
 import com.pms.service.shipping.ShippingCostService;
 import com.pms.service.shipping.ShippingCostUnit;
 import lombok.RequiredArgsConstructor;
@@ -49,5 +50,16 @@ public class ShippingCostController {
             @RequestParam(required = false) Long accountId) {
         return ResponseEntity.ok(ResponseDTO.success(
                 shippingCostService.byDate(from, to, unit, sellerId, accountId)));
+    }
+
+    /** The 「금액 모름」 parcels of the period, optionally for one seller / channel (FEATURE_2612_01 D1 · D2). */
+    @GetMapping("/unknown-amounts")
+    public ResponseEntity<ResponseDTO<List<ShippingCostUnknownRow>>> unknownAmounts(
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            @RequestParam(required = false) Long sellerId,
+            @RequestParam(required = false) Long accountId) {
+        return ResponseEntity.ok(ResponseDTO.success(
+                shippingCostService.unknownAmounts(from, to, sellerId, accountId)));
     }
 }
