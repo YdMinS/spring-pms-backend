@@ -19,6 +19,7 @@ import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -42,12 +43,12 @@ class ExtraParcelServiceImplTest {
                 .willReturn(List.of(OrderLine.builder().id(1L).orderShipment(shipment).build()));
         given(shipmentParcelRepository.findByOrderShipment_IdOrderByParcelSeqAsc(10L)).willReturn(List.of(
                 parcel(1L, "111", ParcelStatus.PENDING, true).toBuilder()
-                        .carrierCode("CJGLS").carrierName("CJ대한통운").build()));
+                        .carrierCode("CJGLS").carrierName("CJ대한통운").carrierPickedByHand(true).build()));
 
         service.add(new ExtraParcelRequest(10L, List.of("222", "333")));
 
         verify(shipmentParcelRecorder, times(1))
-                .recordExtras(shipment, List.of("222", "333"), "CJGLS", "CJ대한통운");
+                .recordExtras(shipment, List.of("222", "333"), "CJGLS", "CJ대한통운", true);
     }
 
     @Test
@@ -60,7 +61,7 @@ class ExtraParcelServiceImplTest {
         assertThatThrownBy(() -> service.add(new ExtraParcelRequest(10L, List.of("222", "333"))))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("대표 송장이 없는 배송 묶음입니다. 발송처리를 먼저 하세요");
-        verify(shipmentParcelRecorder, never()).recordExtras(any(), any(), any(), any());
+        verify(shipmentParcelRecorder, never()).recordExtras(any(), any(), any(), any(), anyBoolean());
     }
 
     @Test

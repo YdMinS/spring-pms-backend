@@ -194,6 +194,47 @@ class ShipmentParcelRecorderTest {
         verify(shipmentParcelRemover, never()).remove(extra);
     }
 
+    @Test
+    void testAssignCarrierWritesCodeNameAndFlag() {
+        ShipmentParcel row = parcel(7L, "777", 1, ParcelStatus.PACKED, false, false);
+
+        recorder.assignCarrier(row, "CJGLS", "CJ대한통운");
+
+        ShipmentParcel saved = savedOnce();
+        assertThat(saved.getCarrierCode()).isEqualTo("CJGLS");
+        assertThat(saved.getCarrierName()).isEqualTo("CJ대한통운");
+        assertThat(saved.isCarrierPickedByHand()).isTrue();
+        assertThat(saved.getStatus()).isEqualTo(ParcelStatus.PACKED);
+    }
+
+    @Test
+    void testAssignNullCarrierClearsCodeNameAndFlag() {
+        ShipmentParcel row = parcel(7L, "777", 1, ParcelStatus.PACKED, false, false).toBuilder()
+                .carrierCode("CJGLS").carrierName("CJ대한통운").carrierPickedByHand(true).build();
+
+        recorder.assignCarrier(row, "  ", "무시");
+
+        ShipmentParcel saved = savedOnce();
+        assertThat(saved.getCarrierCode()).isNull();
+        assertThat(saved.getCarrierName()).isNull();
+        assertThat(saved.isCarrierPickedByHand()).isFalse();
+    }
+
+    @Test
+    void testRecordExtrasCopiesHandPickedFlag() {
+        given(shipmentParcelRepository.findByOrderShipment_IdAndInvoiceNumber(10L, "333"))
+                .willReturn(Optional.empty());
+        given(shipmentParcelRepository.findTopByOrderShipment_IdOrderByParcelSeqDesc(10L))
+                .willReturn(Optional.empty());
+
+        recorder.recordExtras(shipment, List.of("333"), "CJGLS", "CJ대한통운", true);
+
+        ShipmentParcel saved = savedOnce();
+        assertThat(saved.getInvoiceNumber()).isEqualTo("333");
+        assertThat(saved.isCarrierPickedByHand()).isTrue();
+        assertThat(saved.isRepresentative()).isFalse();
+    }
+
     private ShipmentParcel savedOnce() {
         ArgumentCaptor<ShipmentParcel> saved = ArgumentCaptor.forClass(ShipmentParcel.class);
         verify(shipmentParcelRepository, times(1)).save(saved.capture());

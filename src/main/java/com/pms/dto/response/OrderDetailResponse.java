@@ -54,11 +54,14 @@ public record OrderDetailResponse(
      * @param marketDirectDelivery the bundle's order_shipment.market_direct_delivery (FEATURE_2612_02 D4 · D6)
      * @param marketDirectPlaceholder representative row with 777777777777 — the 「실제 송장 등록(업체직송 처리)」 button
      *                        shows (FEATURE_2612_02 D20)
+     * @param carrierCode the parcel's marketplace carrier code — the current value of the carrier picker (FEATURE_2612_01 §3-3)
+     * @param carrierPickable {@link com.pms.domain.ShipmentParcel#isCarrierPickable()} — shows the picker to an admin (FEATURE_2612_01 R2)
      */
     public record ParcelView(Long parcelId, String invoiceNumber, String carrierName, Integer parcelSeq,
                              ParcelStatus status, LocalDateTime packedAt, String boxName, Long boxPackageId,
                              List<ParcelItemView> items, Long orderShipmentId, boolean representative,
-                             boolean marketDirectDelivery, boolean marketDirectPlaceholder) {
+                             boolean marketDirectDelivery, boolean marketDirectPlaceholder,
+                             String carrierCode, boolean carrierPickable) {
     }
 
     /** One packed product: its photo ({@code Product.imageUrl} as stored), name and quantity. */

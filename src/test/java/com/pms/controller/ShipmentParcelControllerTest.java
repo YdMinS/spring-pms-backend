@@ -3,9 +3,11 @@ package com.pms.controller;
 import com.pms.common.BaseIntegrationTest;
 import com.pms.dto.request.ExtraParcelRequest;
 import com.pms.dto.request.MarketDirectInvoiceRequest;
+import com.pms.dto.request.ParcelCarrierRequest;
 import com.pms.exception.ResourceNotFoundException;
 import com.pms.service.ExtraParcelService;
 import com.pms.service.MarketDirectInvoiceService;
+import com.pms.service.ParcelCarrierService;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.boot.test.mock.mockito.MockBean;
@@ -21,6 +23,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -37,11 +40,15 @@ public class ShipmentParcelControllerTest extends BaseIntegrationTest {
     private static final String MARKET_DIRECT_PATH = "/api/admin/shipment-parcels/market-direct";
     private static final String MARKET_DIRECT_BODY =
             "{\"orderShipmentId\":10,\"deliveryCompanyCode\":\"CJGLS\",\"invoiceNumber\":\"555000111222\"}";
+    private static final String CARRIER_PATH = "/api/admin/shipment-parcels/carrier";
+    private static final String CARRIER_BODY = "{\"parcelIds\":[1,2],\"carrierCode\":\"CJGLS\"}";
 
     @MockBean
     private ExtraParcelService extraParcelService;
     @MockBean
     private MarketDirectInvoiceService marketDirectInvoiceService;
+    @MockBean
+    private ParcelCarrierService parcelCarrierService;
 
     @Test
     public void addExtras_권한_401_403() throws Exception {
@@ -121,5 +128,37 @@ public class ShipmentParcelControllerTest extends BaseIntegrationTest {
         assertThat(request.getValue().orderShipmentId()).isEqualTo(10L);
         assertThat(request.getValue().deliveryCompanyCode()).isEqualTo("CJGLS");
         assertThat(request.getValue().invoiceNumber()).isEqualTo("555000111222");
+    }
+
+    @Test
+    public void assignCarrier_권한_401_403() throws Exception {
+        mockMvc.perform(put(CARRIER_PATH).contentType(MediaType.APPLICATION_JSON).content(CARRIER_BODY))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(put(CARRIER_PATH).contentType(MediaType.APPLICATION_JSON).content(CARRIER_BODY)
+                        .header("Authorization", "Bearer " + userToken))
+                .andExpect(status().isForbidden());
+        verify(parcelCarrierService, never()).assign(any());
+    }
+
+    @Test
+    public void testAssignCarrierWithAdminTokenReturnsOk() throws Exception {
+        mockMvc.perform(put(CARRIER_PATH).contentType(MediaType.APPLICATION_JSON).content(CARRIER_BODY)
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("SUCCESS"));
+
+        ArgumentCaptor<ParcelCarrierRequest> request = ArgumentCaptor.forClass(ParcelCarrierRequest.class);
+        verify(parcelCarrierService).assign(request.capture());
+        assertThat(request.getValue().parcelIds()).containsExactly(1L, 2L);
+        assertThat(request.getValue().carrierCode()).isEqualTo("CJGLS");
+    }
+
+    @Test
+    public void testAssignCarrierEmptyIdsReturnsBadRequest() throws Exception {
+        mockMvc.perform(put(CARRIER_PATH).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"parcelIds\":[],\"carrierCode\":\"CJGLS\"}")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isBadRequest());
+        verify(parcelCarrierService, never()).assign(any());
     }
 }
