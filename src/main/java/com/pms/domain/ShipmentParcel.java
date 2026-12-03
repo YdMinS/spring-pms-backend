@@ -98,7 +98,8 @@ public class ShipmentParcel extends BaseEntity {
     private BigDecimal expectedDeliveryCost;
 
     /**
-     * The invoice sent to the marketplace (FEATURE_2611_35 D27); false = an extra box label kept only here (D3 · D14).
+     * The invoice sent to the marketplace (FEATURE_2611_35 D27) — for a market-direct bundle the real invoice while
+     * Coupang holds 777777777777 (FEATURE_2612_02 D3); false = an extra box label kept only here (D3 · D14).
      */
     @Column(name = "representative", nullable = false)
     @Builder.Default

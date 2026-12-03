@@ -4,7 +4,10 @@ import com.pms.domain.OrderLine;
 import com.pms.domain.OrderShipment;
 import com.pms.domain.OrderStatus;
 import com.pms.domain.Platform;
+import com.pms.domain.ShipmentParcel;
 import com.pms.repository.OrderLineRepository;
+import com.pms.repository.OrderShipmentRepository;
+import com.pms.repository.ShipmentParcelRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -36,6 +39,8 @@ public class InvoiceWriteBack {
     private final OrderLineRepository orderLineRepository;
     private final ShipmentParcelRecorder shipmentParcelRecorder;
     private final CarrierCodeService carrierCodeService;
+    private final OrderShipmentRepository orderShipmentRepository;
+    private final ShipmentParcelRepository shipmentParcelRepository;
 
     /**
      * Sets the local status of the boxes whose invoice upload succeeded to {@code SHIPPED} (PLAN 2609_07 D4).
@@ -66,6 +71,57 @@ public class InvoiceWriteBack {
     }
 
     /**
+     * Flags the bundles of the boxes Coupang accepted as market-direct (FEATURE_2612_02 D5 · D6) — only a bundle that
+     * has a real-invoice representative row (D22). A bundle without one (a multi-bundle order of the result file · a
+     * parcel save that failed) stays unflagged: the next sync creates its 777777777777 representative and
+     * 「실제 송장 등록(업체직송 처리)」 fixes it (D10 · D20).
+     *
+     * <p>The result file (fallback confirmations included) and the manual send flag a bundle only through here.
+     *
+     * <p>⚠️ Never throws — Coupang already accepted the invoice (same reason as {@link #markDeparted}).
+     */
+    public void markMarketDirectDelivery(List<String> succeededBoxIds, Map<String, List<OrderLine>> dbLinesByBoxId) {
+        try {
+            Set<Long> ids = new LinkedHashSet<>();
+            for (String boxId : succeededBoxIds) {
+                for (OrderLine line : dbLinesByBoxId.getOrDefault(boxId, List.of())) {
+                    if (line.getOrderShipment() != null && line.getOrderShipment().getId() != null) {
+                        ids.add(line.getOrderShipment().getId());
+                    }
+                }
+            }
+            if (ids.isEmpty()) {
+                return;
+            }
+            Set<Long> withRealRepresentative = new HashSet<>();
+            for (ShipmentParcel parcel : shipmentParcelRepository.findByOrderShipment_IdIn(ids)) {
+                if (MarketDirectDelivery.isRealRepresentative(parcel) && parcel.getOrderShipment() != null) {
+                    withRealRepresentative.add(parcel.getOrderShipment().getId());
+                }
+            }
+            Set<Long> flagged = new LinkedHashSet<>();
+            List<Long> skipped = new ArrayList<>();
+            for (Long id : ids) {
+                if (withRealRepresentative.contains(id)) {
+                    flagged.add(id);
+                } else {
+                    skipped.add(id);
+                }
+            }
+            if (!skipped.isEmpty()) {
+                log.warn("market-direct flag skipped — no real-invoice representative (FEATURE_2612_02 D22): "
+                        + "shipments={}", skipped);
+            }
+            if (flagged.isEmpty()) {
+                return;
+            }
+            orderShipmentRepository.markMarketDirectDelivery(flagged);
+        } catch (Exception e) {
+            log.warn("market-direct flag not saved (Coupang send succeeded): boxes={}", succeededBoxIds, e);
+        }
+    }
+
+    /**
      * 결과 파일의 송장을 실물 박스({@code shipment_parcel})로 남긴다 (PLAN 2609_40 D8 · D30).
      *
      * <p>🔴 <b>그 주문의 배송 묶음이 하나일 때만</b> 만든다. 결과 파일이 주는 것은 (주문번호, 송장번호) 뿐이고
@@ -77,7 +133,8 @@ public class InvoiceWriteBack {
      *
      * <p>⚠️ 전송 성공 여부와 무관하게 저장한다(송장은 이미 발급됐고 작업자는 그걸 들고 싼다).
      * ⚠️ 여기서 던지면 안 된다 — 박스 저장 실패가 발송처리를 막으면 안 된다.
-     * The first invoice (the one sent to the marketplace) is flagged representative (FEATURE_2611_35 D27).
+     * The first invoice is flagged representative (FEATURE_2611_35 D27) — the one sent to the marketplace, or the
+     * real invoice of an order sent as market-direct (FEATURE_2612_02 D3).
      */
     public void recordParcels(String orderId, List<OrderLine> lines, List<String> invoiceNumbers,
                               Map<Platform, String> carrierCodeCache) {
@@ -251,7 +308,10 @@ public class InvoiceWriteBack {
         }
     }
 
-    /** The representative invoice sent to the marketplace = the first one in file order (D8 · FEATURE_2610_17 / D2). */
+    /**
+     * The representative invoice = the first one in file order (D8 · FEATURE_2610_17 / D2); a market-direct order sends
+     * 777777777777 instead (FEATURE_2612_02 D2).
+     */
     public static String representativeInvoice(Map<String, List<String>> invoicesByOrderId, String orderId) {
         List<String> invoices = invoicesByOrderId.get(orderId);
         return (invoices == null || invoices.isEmpty()) ? null : invoices.get(0);

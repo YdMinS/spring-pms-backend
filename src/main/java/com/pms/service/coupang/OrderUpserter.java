@@ -236,7 +236,9 @@ public class OrderUpserter {
      * <b>코드만 비우고 송장번호는 저장한다</b>(D6) — 스캔에 필요한 것은 송장번호 하나다.
      *
      * <p>🔴 The box's Coupang invoice is the representative (FEATURE_2611_35 D27 · D28) — {@link ShipmentParcelRecorder#syncMarketInvoices}
-     * flags it and replaces an old representative (deleted before packing, unflagged after); a {@code PACKED} box's packing result is never overwritten
+     * flags it and replaces an old representative (deleted before packing, unflagged after); a {@code PACKED} box's packing result is never overwritten.
+     * A market-direct bundle (order_shipment.market_direct_delivery, FEATURE_2612_02 D7) is skipped — its representative
+     * is the real invoice, not Coupang's 777777777777.
      *
      * <p>🔴 백필은 송장이 있는 <b>모든</b> 배송 묶음에 {@code PENDING} 박스를 만든다 — 이미 출고가 끝난 과거
      * 주문도 포함이다. 그래서 작업 목록은 상태가 아니라 <b>잔량</b>으로 거른다(PLAN 2609_40 D31) —
@@ -246,6 +248,9 @@ public class OrderUpserter {
      */
     private void backfillParcel(OrderShipment shipment, JsonNode box) {
         try {
+            if (shipment != null && shipment.isMarketDirectDelivery()) {
+                return;
+            }
             String invoiceNumber = box.path("invoiceNumber").asText("");
             if (invoiceNumber.isBlank()) {
                 return;                       // 아직 송장이 없는 박스 — 아무것도 하지 않는다

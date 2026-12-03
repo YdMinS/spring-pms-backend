@@ -268,3 +268,5 @@ databaseChangeLog:
       file: db/changelog/changes/133-listing-market-value-flags.yaml
   - include:
       file: db/changelog/changes/134-shipment-parcel-representative.yaml
+  - include:
+      file: db/changelog/changes/135-order-shipment-market-direct-delivery.yaml

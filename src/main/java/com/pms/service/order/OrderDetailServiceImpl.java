@@ -16,6 +16,7 @@ import com.pms.repository.OrderLineRepository;
 import com.pms.repository.OrderShipmentRepository;
 import com.pms.repository.ShipmentParcelItemRepository;
 import com.pms.repository.ShipmentParcelRepository;
+import com.pms.service.MarketDirectDelivery;
 import com.pms.service.coupang.OrderQueryService;
 import com.pms.service.packing.ParcelTimes;
 import com.pms.service.stock.OrderLineExpander;
@@ -186,7 +187,9 @@ public class OrderDetailServiceImpl implements OrderDetailService {
                     packed && parcel.getBoxPackage() != null ? parcel.getBoxPackage().getId() : null,
                     packed ? items(itemsByParcel.getOrDefault(parcel.getId(), List.of())) : List.of(),
                     parcel.getOrderShipment().getId(),
-                    parcel.isRepresentative()));
+                    parcel.isRepresentative(),
+                    parcel.getOrderShipment().isMarketDirectDelivery(),
+                    MarketDirectDelivery.isPlaceholder(parcel)));
         }
         return views;
     }

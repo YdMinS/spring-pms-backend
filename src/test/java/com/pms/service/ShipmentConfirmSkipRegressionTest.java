@@ -14,6 +14,8 @@ import com.pms.fixture.MarketplaceAccountFixture;
 import com.pms.repository.CoupangOrderLineRepository;
 import com.pms.repository.MarketplaceAccountRepository;
 import com.pms.repository.OrderLineRepository;
+import com.pms.repository.OrderShipmentRepository;
+import com.pms.repository.ShipmentParcelRepository;
 import com.pms.service.coupang.CoupangApiClient;
 import com.pms.service.coupang.CoupangOrderStatus;
 import com.pms.service.coupang.OrderUpserter;
@@ -72,6 +74,8 @@ class ShipmentConfirmSkipRegressionTest {
     @Mock private ShipmentParcelRecorder shipmentParcelRecorder;
     @Mock private OrderAcknowledgeService orderAcknowledgeService;
     @Mock private InternalShipmentStageService internalShipmentStageService;
+    @Mock private OrderShipmentRepository orderShipmentRepository;
+    @Mock private ShipmentParcelRepository shipmentParcelRepository;
     @Mock
     private ElevenstOrderActions elevenstOrderActions;
 
@@ -81,7 +85,8 @@ class ShipmentConfirmSkipRegressionTest {
     @BeforeEach
     void setUp() {
         // FEATURE_2610_23 / D21 · D23: the real adapters over the same mocks; Coupang opens the internal stage.
-        InvoiceWriteBack writeBack = new InvoiceWriteBack(orderLineRepository, shipmentParcelRecorder, carrierCodeService);
+        InvoiceWriteBack writeBack = new InvoiceWriteBack(orderLineRepository, shipmentParcelRecorder, carrierCodeService,
+                orderShipmentRepository, shipmentParcelRepository);
         service = new ShipmentConfirmServiceImpl(orderLineRepository, carrierCodeService, orderAcknowledgeService,
                 internalShipmentStageService, writeBack,
                 new InternalStageMarkets(List.of(new CoupangOrderAcknowledgeAdapter(null, null, null, null))),

@@ -12,11 +12,14 @@ import com.pms.domain.OrderShipment;
 import com.pms.domain.OrderStatus;
 import com.pms.domain.Platform;
 import com.pms.domain.Seller;
+import com.pms.domain.ShipmentParcel;
 import com.pms.dto.request.ManualShipmentRequest;
 import com.pms.fixture.MarketplaceAccountFixture;
 import com.pms.repository.CoupangOrderLineRepository;
 import com.pms.repository.MarketplaceAccountRepository;
 import com.pms.repository.OrderLineRepository;
+import com.pms.repository.OrderShipmentRepository;
+import com.pms.repository.ShipmentParcelRepository;
 import com.pms.service.coupang.CoupangApiClient;
 import com.pms.service.coupang.OrderUpserter;
 import com.pms.service.elevenst.ElevenstOrderActions;
@@ -35,6 +38,7 @@ import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.web.client.RestClientException;
 
 import java.io.ByteArrayOutputStream;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -96,6 +100,10 @@ class ShipmentConfirmServiceImplTest {
     private ElevenstOrderActions elevenstOrderActions;
     @Mock
     private ElevenstManualShipper elevenstManualShipper;
+    @Mock
+    private OrderShipmentRepository orderShipmentRepository;
+    @Mock
+    private ShipmentParcelRepository shipmentParcelRepository;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
     private ShipmentConfirmServiceImpl service;
@@ -106,7 +114,8 @@ class ShipmentConfirmServiceImplTest {
     @BeforeEach
     void setUp() {
         // FEATURE_2610_23 / D21 · D23: the real adapters over the same mocks; Coupang opens the internal stage.
-        InvoiceWriteBack writeBack = new InvoiceWriteBack(orderLineRepository, shipmentParcelRecorder, carrierCodeService);
+        InvoiceWriteBack writeBack = new InvoiceWriteBack(orderLineRepository, shipmentParcelRecorder, carrierCodeService,
+                orderShipmentRepository, shipmentParcelRepository);
         service = new ShipmentConfirmServiceImpl(orderLineRepository, carrierCodeService, orderAcknowledgeService,
                 internalShipmentStageService, writeBack,
                 new InternalStageMarkets(List.of(new CoupangOrderAcknowledgeAdapter(null, null, null, null))),
@@ -1147,5 +1156,234 @@ class ShipmentConfirmServiceImplTest {
         verify(elevenstOrderActions).ship(eq(eleven), eq("D5"), eq("00012"), eq("12345678"), any());
         assertThat(result.mode()).isEqualTo("CREATE");
         assertThat(result.resultStatus()).isEqualTo("SHIPPED");
+    }
+    // ---------- market-direct (FEATURE_2612_02) ----------
+
+    /** The same line on a bundle with an id (and the market-direct flag). */
+    private static OrderLine onBundle(OrderLine line, Long shipmentId, boolean marketDirect) {
+        return line.toBuilder()
+                .orderShipment(line.getOrderShipment().toBuilder().id(shipmentId).marketDirectDelivery(marketDirect)
+                        .build())
+                .build();
+    }
+
+    private static ShipmentParcel representative(Long id, OrderShipment shipment, String invoiceNumber) {
+        return ShipmentParcel.builder().id(id).orderShipment(shipment).invoiceNumber(invoiceNumber)
+                .representative(true).build();
+    }
+
+    /** Two accounts, one invoice: order 100 (account 1) then order 200 (account 2, bundle 201). */
+    private OrderLine givenTwoAccountsShareOneInvoice(OrderStatus firstStatus) {
+        MarketplaceAccount account1 = account(1L, Platform.COUPANG, "A001");
+        MarketplaceAccount account2 = account(2L, Platform.COUPANG, "A002");
+        OrderLine first = line(account1, "302000000100", "100", "8100", firstStatus);
+        OrderLine second = onBundle(line(account2, "302000000200", "200", "8200"), 201L, false);
+        given(orderLineRepository.findByExternalOrderId("100")).willReturn(List.of(first));
+        given(orderLineRepository.findByExternalOrderId("200")).willReturn(List.of(second));
+        given(carrierCodeService.resolveDeliveryCompanyCode(Platform.COUPANG)).willReturn("CJGLS");
+        given(coupangProperties.getInvoicesPath()).willReturn(INVOICES_PATH);
+        if (firstStatus == OrderStatus.SHIPPED) {
+            // order 100 is skipped as already shipped — only order 200 is posted
+            given(coupangApiClient.post(anyString(), anyString(), any())).willReturn(responseAllSuccess("302000000200"));
+        } else {
+            given(coupangApiClient.post(anyString(), anyString(), any()))
+                    .willReturn(responseAllSuccess("302000000100"), responseAllSuccess("302000000200"));
+        }
+        return second;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Collection<Long> capturedMarketDirectIds() {
+        ArgumentCaptor<Collection<Long>> ids = ArgumentCaptor.forClass(Collection.class);
+        verify(orderShipmentRepository).markMarketDirectDelivery(ids.capture());
+        return ids.getValue();
+    }
+
+    @Test
+    void testConfirmSendsSecondAccountAsMarketDirect() throws Exception {
+        OrderLine second = givenTwoAccountsShareOneInvoice(OrderStatus.PREPARING);
+        given(shipmentParcelRepository.findByOrderShipment_IdIn(any()))
+                .willReturn(List.of(representative(9001L, second.getOrderShipment(), "555000111222")));
+
+        service.confirm(xlsx(new Object[][]{{"100", "555000111222"}, {"200", "555000111222"}}));
+
+        ArgumentCaptor<String> bodies = ArgumentCaptor.forClass(String.class);
+        verify(coupangApiClient, times(2)).post(anyString(), bodies.capture(), any());
+        JsonNode firstDto = objectMapper.readTree(bodies.getAllValues().get(0)).get("orderSheetInvoiceApplyDtos").get(0);
+        JsonNode secondDto = objectMapper.readTree(bodies.getAllValues().get(1)).get("orderSheetInvoiceApplyDtos").get(0);
+        assertThat(firstDto.get("deliveryCompanyCode").asText()).isEqualTo("CJGLS");
+        assertThat(firstDto.get("invoiceNumber").asText()).isEqualTo("555000111222");
+        assertThat(secondDto.get("deliveryCompanyCode").asText()).isEqualTo("DIRECT");
+        assertThat(secondDto.get("invoiceNumber").asText()).isEqualTo("777777777777");
+        assertThat(capturedMarketDirectIds()).containsExactly(201L);
+    }
+
+    @Test
+    void testConfirmCountsAlreadyShippedFirstAccount() throws Exception {
+        OrderLine second = givenTwoAccountsShareOneInvoice(OrderStatus.SHIPPED);
+        given(shipmentParcelRepository.findByOrderShipment_IdIn(any()))
+                .willReturn(List.of(representative(9001L, second.getOrderShipment(), "555000111222")));
+
+        ShipmentConfirmResult result = service.confirm(
+                xlsx(new Object[][]{{"100", "555000111222"}, {"200", "555000111222"}}));
+
+        ArgumentCaptor<String> bodies = ArgumentCaptor.forClass(String.class);
+        verify(coupangApiClient, times(1)).post(anyString(), bodies.capture(), any());
+        JsonNode dto = objectMapper.readTree(bodies.getValue()).get("orderSheetInvoiceApplyDtos").get(0);
+        assertThat(dto.get("deliveryCompanyCode").asText()).isEqualTo("DIRECT");
+        assertThat(dto.get("invoiceNumber").asText()).isEqualTo("777777777777");
+        assertThat(result.skipped()).extracting(ShipmentConfirmResult.SkippedOrder::orderId).contains("100");
+        assertThat(capturedMarketDirectIds()).containsExactly(201L);
+    }
+
+    @Test
+    void testConfirmMarketDirectWithoutRealRepresentativeLeavesFlagOff() throws Exception {
+        givenTwoAccountsShareOneInvoice(OrderStatus.PREPARING);
+        given(shipmentParcelRepository.findByOrderShipment_IdIn(any())).willReturn(List.of());
+
+        service.confirm(xlsx(new Object[][]{{"100", "555000111222"}, {"200", "555000111222"}}));
+
+        ArgumentCaptor<String> bodies = ArgumentCaptor.forClass(String.class);
+        verify(coupangApiClient, times(2)).post(anyString(), bodies.capture(), any());
+        JsonNode secondDto = objectMapper.readTree(bodies.getAllValues().get(1)).get("orderSheetInvoiceApplyDtos").get(0);
+        assertThat(secondDto.get("deliveryCompanyCode").asText()).isEqualTo("DIRECT");
+        assertThat(secondDto.get("invoiceNumber").asText()).isEqualTo("777777777777");
+        verify(orderShipmentRepository, never()).markMarketDirectDelivery(any());
+    }
+
+    @Test
+    void testConfirmSameAccountKeepsRealInvoice() throws Exception {
+        MarketplaceAccount account1 = account(1L, Platform.COUPANG, "A001");
+        given(orderLineRepository.findByExternalOrderId("100"))
+                .willReturn(List.of(line(account1, "302000000100", "100", "8100")));
+        given(orderLineRepository.findByExternalOrderId("300"))
+                .willReturn(List.of(line(account1, "302000000300", "300", "8300")));
+        given(carrierCodeService.resolveDeliveryCompanyCode(Platform.COUPANG)).willReturn("CJGLS");
+        given(coupangProperties.getInvoicesPath()).willReturn(INVOICES_PATH);
+        given(coupangApiClient.post(anyString(), anyString(), any()))
+                .willReturn(responseAllSuccess("302000000100", "302000000300"));
+
+        service.confirm(xlsx(new Object[][]{{"100", "555000111222"}, {"300", "555000111222"}}));
+
+        ArgumentCaptor<String> bodies = ArgumentCaptor.forClass(String.class);
+        verify(coupangApiClient, times(1)).post(anyString(), bodies.capture(), any());
+        JsonNode dtos = objectMapper.readTree(bodies.getValue()).get("orderSheetInvoiceApplyDtos");
+        assertThat(dtos).hasSize(2);
+        for (JsonNode dto : dtos) {
+            assertThat(dto.get("deliveryCompanyCode").asText()).isEqualTo("CJGLS");
+            assertThat(dto.get("invoiceNumber").asText()).isEqualTo("555000111222");
+        }
+        verify(orderShipmentRepository, never()).markMarketDirectDelivery(any());
+    }
+
+    /** Coupang anchor 8001 on bundle 55 with the given status and flag. */
+    private OrderLine givenManualAnchor(OrderStatus status, boolean marketDirect) {
+        MarketplaceAccount account1 = account(1L, Platform.COUPANG, "A001");
+        OrderLine anchor = onBundle(line(account1, "302012345678", "4000019469460", "8001", status), 55L,
+                marketDirect);
+        given(orderLineRepository.findWithAccountAndSellerById(8001L)).willReturn(Optional.of(anchor));
+        given(orderLineRepository.findByExternalOrderId("4000019469460")).willReturn(List.of(anchor));
+        return anchor;
+    }
+
+    private static ManualShipmentRequest marketDirectRequest(String carrier, String invoice) {
+        return new ManualShipmentRequest(8001L, carrier, invoice, null, null, null, null, null, true);
+    }
+
+    @Test
+    void testManualMarketDirectSendsDirectAndKeepsRealInvoice() throws Exception {
+        OrderLine anchor = givenManualAnchor(OrderStatus.PREPARING, false);
+        given(carrierCodeService.validateDeliveryCompanyCode("CJGLS", Platform.COUPANG)).willReturn("CJGLS");
+        given(coupangProperties.getInvoicesPath()).willReturn(INVOICES_PATH);
+        given(coupangApiClient.post(anyString(), anyString(), any())).willReturn(responseAllSuccess("302012345678"));
+        given(shipmentParcelRepository.findByOrderShipment_IdIn(any()))
+                .willReturn(List.of(representative(9002L, anchor.getOrderShipment(), "555000111222")));
+
+        ManualShipmentResult result = service.confirmManual(marketDirectRequest("CJGLS", "555000111222"));
+
+        ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
+        verify(coupangApiClient).post(anyString(), body.capture(), any());
+        JsonNode dto = objectMapper.readTree(body.getValue()).get("orderSheetInvoiceApplyDtos").get(0);
+        assertThat(dto.get("deliveryCompanyCode").asText()).isEqualTo("DIRECT");
+        assertThat(dto.get("invoiceNumber").asText()).isEqualTo("777777777777");
+        verify(shipmentParcelRecorder).recordRepresentative(anchor.getOrderShipment(), "555000111222", "CJGLS", null);
+        assertThat(capturedMarketDirectIds()).containsExactly(55L);
+        assertThat(result.mode()).isEqualTo("CREATE");
+        assertThat(result.marketDirectDelivery()).isTrue();
+        assertThat(result.resultStatus()).isEqualTo("SHIPPED");
+    }
+
+    @Test
+    void testManualMarketDirectWithPlaceholderRepresentativeLeavesFlagOff() throws Exception {
+        OrderLine anchor = givenManualAnchor(OrderStatus.PREPARING, false);
+        given(carrierCodeService.validateDeliveryCompanyCode("CJGLS", Platform.COUPANG)).willReturn("CJGLS");
+        given(coupangProperties.getInvoicesPath()).willReturn(INVOICES_PATH);
+        given(coupangApiClient.post(anyString(), anyString(), any())).willReturn(responseAllSuccess("302012345678"));
+        given(shipmentParcelRepository.findByOrderShipment_IdIn(any()))
+                .willReturn(List.of(representative(9003L, anchor.getOrderShipment(), "777777777777")));
+
+        ManualShipmentResult result = service.confirmManual(marketDirectRequest("CJGLS", "555000111222"));
+
+        ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
+        verify(coupangApiClient).post(anyString(), body.capture(), any());
+        JsonNode dto = objectMapper.readTree(body.getValue()).get("orderSheetInvoiceApplyDtos").get(0);
+        assertThat(dto.get("deliveryCompanyCode").asText()).isEqualTo("DIRECT");
+        assertThat(dto.get("invoiceNumber").asText()).isEqualTo("777777777777");
+        verify(orderShipmentRepository, never()).markMarketDirectDelivery(any());
+        assertThat(result.mode()).isEqualTo("CREATE");
+        assertThat(result.marketDirectDelivery()).isTrue();
+    }
+
+    @Test
+    void testManualMarketDirectRejectsPlaceholderValues() throws Exception {
+        givenManualAnchor(OrderStatus.PREPARING, false);
+        given(carrierCodeService.validateDeliveryCompanyCode("CJGLS", Platform.COUPANG)).willReturn("CJGLS");
+        given(carrierCodeService.validateDeliveryCompanyCode("DIRECT", Platform.COUPANG)).willReturn("DIRECT");
+
+        assertThatThrownBy(() -> service.confirmManual(marketDirectRequest("CJGLS", "777777777777")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage(MarketDirectDelivery.PLACEHOLDER_INVOICE_MESSAGE);
+        assertThatThrownBy(() -> service.confirmManual(marketDirectRequest("DIRECT", "555000111222")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage(MarketDirectDelivery.DIRECT_CARRIER_MESSAGE);
+        verify(coupangApiClient, never()).post(anyString(), anyString(), any());
+    }
+
+    @Test
+    void testManualMarketDirectRejectedForShippedOrder() throws Exception {
+        givenManualAnchor(OrderStatus.SHIPPED, false);
+
+        assertThatThrownBy(() -> service.confirmManual(marketDirectRequest("CJGLS", "555000111222")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage(MarketDirectDelivery.UPDATE_MODE_MESSAGE);
+        verify(coupangApiClient, never()).post(anyString(), anyString(), any());
+    }
+
+    @Test
+    void testManualOnMarketDirectBundleUpdatesLocallyOnly() throws Exception {
+        OrderLine anchor = givenManualAnchor(OrderStatus.SHIPPED, true);
+        given(carrierCodeService.validateDeliveryCompanyCode("CJGLS", Platform.COUPANG)).willReturn("CJGLS");
+
+        ManualShipmentResult result = service.confirmManual(new ManualShipmentRequest(8001L, "CJGLS", "555000999888"));
+
+        verify(coupangApiClient, never()).post(anyString(), anyString(), any());
+        verify(shipmentParcelRecorder, times(1)).syncMarketInvoices(anchor.getOrderShipment(),
+                List.of("555000999888"), "CJGLS", null);
+        assertThat(result.mode()).isEqualTo("UPDATE");
+        assertThat(result.sentLines()).isZero();
+        assertThat(result.succeeded()).isEqualTo(1);
+        assertThat(result.marketDirectDelivery()).isTrue();
+    }
+
+    @Test
+    void testManualMarketDirectRejectedForNonCoupang() {
+        MarketplaceAccount eleven = elevenst();
+        OrderLine anchor = line(eleven, "D5", "7006", "76", OrderStatus.PREPARING);
+        given(orderLineRepository.findWithAccountAndSellerById(76L)).willReturn(Optional.of(anchor));
+
+        assertThatThrownBy(() -> service.confirmManual(
+                new ManualShipmentRequest(76L, "00012", "1234-5678", null, null, null, null, null, true)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage(MarketDirectDelivery.COUPANG_ONLY_MESSAGE);
     }
 }

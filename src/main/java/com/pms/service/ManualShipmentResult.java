@@ -20,10 +20,20 @@ import java.util.List;
  *                       sending the raw value (DEPARTURE) would show the old label only right after the refresh
  * @param records        LotteON invoice update only — one outcome per chosen record, in request order
  *                       (FEATURE_2611_23 / D19 ⑥-7); every other path = empty list
+ * @param marketDirectDelivery true = a market-direct send or a local invoice edit of a market-direct bundle
+ *                       (FEATURE_2612_02 D5 ① · D15)
  */
 public record ManualShipmentResult(String orderId, String shipmentBoxId, String mode, int sentLines,
                                    int succeeded, List<ShipmentConfirmResult.FailedBox> failed,
-                                   String resultStatus, List<RecordOutcome> records) {
+                                   String resultStatus, List<RecordOutcome> records,
+                                   boolean marketDirectDelivery) {
+
+    /** Every path but a market-direct one (FEATURE_2612_02). */
+    public ManualShipmentResult(String orderId, String shipmentBoxId, String mode, int sentLines, int succeeded,
+                                List<ShipmentConfirmResult.FailedBox> failed, String resultStatus,
+                                List<RecordOutcome> records) {
+        this(orderId, shipmentBoxId, mode, sentLines, succeeded, failed, resultStatus, records, false);
+    }
 
     /** Every path but the LotteON invoice update — no record outcomes. */
     public ManualShipmentResult(String orderId, String shipmentBoxId, String mode, int sentLines, int succeeded,
