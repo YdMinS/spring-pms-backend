@@ -154,6 +154,11 @@ public class PackingSavingsServiceImpl implements PackingSavingsService {
         RateBook rates = rateBook();
         Map<Long, Costs> costCache = new HashMap<>();
 
+        // FEATURE_2612_02 D9: group the box over every seller — a seller filter drops the other rows of the same box.
+        Set<Long> nonCarrier = CombinedParcels.nonCarrierIds(sellerId == null ? parcels
+                : parcelRepository.findPackedBetween(ParcelStatus.PACKED, period.fromTime(), period.toExclusive(),
+                null));
+
         Totals totals = new Totals();
         Map<Long, RowAcc> optionRows = new LinkedHashMap<>();
         Map<Long, BoxAcc> boxRows = new LinkedHashMap<>();
@@ -180,7 +185,7 @@ public class PackingSavingsServiceImpl implements PackingSavingsService {
             if (!shippingFeeKnown) {
                 totals.missingShippingFeeCount++;
             }
-            BigDecimal deliverySaving = deliverySaving(parcel, rates);
+            BigDecimal deliverySaving = deliverySaving(parcel, rates, !nonCarrier.contains(parcel.getId()));
 
             totals.add(parcel, boxSaving, deliverySaving, weights.units());
 
@@ -231,8 +236,10 @@ public class PackingSavingsServiceImpl implements PackingSavingsService {
      *
      * <p>🔴 요율 체인이 한 군데서라도 끊기면 {@code null} 이다 — <b>0 이 아니다</b>(S4). 0 으로 두면
      * "절약이 없었다"로 읽히지만 실제로는 측정하지 못한 것이다.
+     *
+     * <p>A row closed together with the box's cost carrier pays no delivery of its own — its actual delivery cost is 0 (FEATURE_2612_02 D9).
      */
-    private BigDecimal deliverySaving(ShipmentParcel parcel, RateBook rates) {
+    private BigDecimal deliverySaving(ShipmentParcel parcel, RateBook rates, boolean carriesDelivery) {
         BigDecimal shippingFee = parcel.getOrderShipment().getShippingFee();
         if (shippingFee == null) {
             return null;
@@ -244,7 +251,7 @@ public class PackingSavingsServiceImpl implements PackingSavingsService {
         if (expected == null) {
             return null;
         }
-        BigDecimal actual = rates.costOf(parcel);
+        BigDecimal actual = carriesDelivery ? rates.costOf(parcel) : BigDecimal.ZERO;
         return actual == null ? null : money(expected.subtract(actual));
     }
 
