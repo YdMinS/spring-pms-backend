@@ -51,6 +51,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.verify;
 
@@ -463,6 +464,50 @@ class PackingSavingsServiceTest {
         assertThat(summary.missingBasisCount()).isZero();
         assertThat(options).isEmpty();
         assertThat(boxes).isEmpty();
+    }
+
+    // ── FEATURE_2612_02 D9: rows closed together for one real box pay one delivery ──
+
+    /** Two free-shipping rows of one box (same invoice · same packedAt): 401 is the cost carrier, 402 is not. */
+    private ShipmentParcel[] givenCombinedBox() {
+        MasterProductOption masterOption = masterOption(501L, "1박스");
+        ProductListingOption option = option(11L, masterOption);
+        OrderShipment first = shipment(201L, BigDecimal.ZERO);
+        OrderShipment second = shipment(202L, BigDecimal.ZERO);
+        OrderLine firstLine = line(301L, first, option, 1);
+        OrderLine secondLine = line(302L, second, option, 1);
+        ShipmentParcel carrierRow = parcel(401L, first, purchasedBox(), "3000.00", "500.00", "2500.00", "CJGLS")
+                .toBuilder().invoiceNumber("555000111222").build();
+        ShipmentParcel otherRow = parcel(402L, second, purchasedBox(), "3000.00", "0.00", "2500.00", "CJGLS")
+                .toBuilder().invoiceNumber("555000111222").build();
+
+        givenItems(item(1L, carrierRow, firstLine, 1), item(2L, otherRow, secondLine, 1));
+        givenExpansions(expansion(firstLine, 1), expansion(secondLine, 1));
+        givenRateBook(rate(1L, "1800", LocalDate.of(2026, 5, 20), true));
+        givenCosts("500", "2500");
+        return new ShipmentParcel[]{carrierRow, otherRow};
+    }
+
+    @Test
+    void testCombinedRowPaysNoDelivery() {
+        givenParcels(givenCombinedBox());
+
+        PackingSavingsSummary summary = service.summary(FROM, TO, null);
+
+        // (2500 − 1800) + (2500 − 0): the second row of the box pays no delivery of its own.
+        assertThat(summary.deliverySaving()).isEqualByComparingTo("3200.00");
+    }
+
+    @Test
+    void testCombinedRowPaysNoDeliveryUnderSellerFilter() {
+        ShipmentParcel[] rows = givenCombinedBox();
+        given(parcelRepository.findPackedBetween(any(), any(), any(), eq(1L))).willReturn(List.of(rows[1]));
+        given(parcelRepository.findPackedBetween(any(), any(), any(), isNull())).willReturn(List.of(rows));
+
+        PackingSavingsSummary summary = service.summary(FROM, TO, 1L);
+
+        // The box is grouped over every seller — a filtered list would lose the carrier and pay the delivery twice.
+        assertThat(summary.deliverySaving()).isEqualByComparingTo("2500.00");
     }
 
     // ── 스텁 헬퍼 ────────────────────────────────────────────────────────────

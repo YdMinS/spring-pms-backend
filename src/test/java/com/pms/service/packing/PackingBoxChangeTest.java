@@ -28,6 +28,8 @@ import java.util.List;
 import java.util.Optional;
 
 import static com.pms.service.packing.PackingFixtures.BOX_ID;
+import static com.pms.service.packing.PackingFixtures.INVOICE;
+import static com.pms.service.packing.PackingFixtures.OTHER_PARCEL_ID;
 import static com.pms.service.packing.PackingFixtures.PARCEL_ID;
 import static com.pms.service.packing.PackingFixtures.PRODUCT_ID;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -38,6 +40,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.willThrow;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
@@ -199,5 +202,33 @@ class PackingBoxChangeTest {
 
         verify(parcelRepository, never()).save(any());
         verifyNoInteractions(boxRecipeService, parcelStatusRecorder);
+    }
+
+    @Test
+    void testChangeBoxMovesWholeCombinedBox() {
+        // FEATURE_2612_02 R10: rows closed together (same invoice · same packedAt) are one box — it moves as a whole.
+        ShipmentParcel p900 = PackingFixtures.parcel(PARCEL_ID, shipment, ParcelStatus.PACKED, 1).toBuilder()
+                .boxPackage(oldBox()).packedAt(PACKED_AT).actualBoxCost(new BigDecimal("300")).build();
+        ShipmentParcel p901 = PackingFixtures.parcel(OTHER_PARCEL_ID, PackingFixtures.shipment(501L, "ORD-2"),
+                        ParcelStatus.PACKED, 1).toBuilder()
+                .invoiceNumber(INVOICE).boxPackage(oldBox()).packedAt(PACKED_AT).actualBoxCost(BigDecimal.ZERO).build();
+        given(parcelRepository.findById(OTHER_PARCEL_ID)).willReturn(Optional.of(p901));
+        given(parcelRepository.findByInvoiceNumberOrderByIdAsc(INVOICE)).willReturn(List.of(p900, p901));
+        given(packageRepository.findById(NEW_BOX_ID)).willReturn(Optional.of(Package.builder().id(NEW_BOX_ID)
+                .type("중형박스").cost(new BigDecimal("700")).boxKind(BoxKind.PURCHASED).build()));
+        given(parcelRepository.save(any(ShipmentParcel.class))).willAnswer(inv -> inv.getArgument(0));
+
+        service.changeBox(OTHER_PARCEL_ID, NEW_BOX_ID);
+
+        ArgumentCaptor<ShipmentParcel> captor = ArgumentCaptor.forClass(ShipmentParcel.class);
+        verify(parcelRepository, times(2)).save(captor.capture());
+        List<ShipmentParcel> saved = captor.getAllValues();
+        assertThat(saved).extracting(ShipmentParcel::getId).containsExactly(PARCEL_ID, OTHER_PARCEL_ID);
+        assertThat(saved).allMatch(p -> p.getBoxPackage().getId().equals(NEW_BOX_ID));
+        assertThat(saved.get(0).getActualBoxCost()).isEqualByComparingTo("700");
+        assertThat(saved.get(1).getActualBoxCost()).isEqualByComparingTo("0");
+        verify(boxRecipeService, times(1)).forget(anyList(), eq(BOX_ID));
+        verify(boxRecipeService, times(1)).remember(anyList(), eq(NEW_BOX_ID));
+        verify(parcelStatusRecorder, times(2)).recordBoxChange(any(ShipmentParcel.class), any());
     }
 }

@@ -2,8 +2,10 @@ package com.pms.controller;
 
 import com.pms.common.BaseIntegrationTest;
 import com.pms.dto.request.ExtraParcelRequest;
+import com.pms.dto.request.MarketDirectInvoiceRequest;
 import com.pms.exception.ResourceNotFoundException;
 import com.pms.service.ExtraParcelService;
+import com.pms.service.MarketDirectInvoiceService;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.boot.test.mock.mockito.MockBean;
@@ -32,9 +34,14 @@ public class ShipmentParcelControllerTest extends BaseIntegrationTest {
     private static final String ADD_PATH = "/api/admin/shipment-parcels";
     private static final String ADD_BODY = "{\"orderShipmentId\":10,\"invoiceNumbers\":[\"111\"]}";
     private static final String DELETE_PATH = "/api/admin/shipment-parcels/5";
+    private static final String MARKET_DIRECT_PATH = "/api/admin/shipment-parcels/market-direct";
+    private static final String MARKET_DIRECT_BODY =
+            "{\"orderShipmentId\":10,\"deliveryCompanyCode\":\"CJGLS\",\"invoiceNumber\":\"555000111222\"}";
 
     @MockBean
     private ExtraParcelService extraParcelService;
+    @MockBean
+    private MarketDirectInvoiceService marketDirectInvoiceService;
 
     @Test
     public void addExtras_권한_401_403() throws Exception {
@@ -90,5 +97,29 @@ public class ShipmentParcelControllerTest extends BaseIntegrationTest {
 
         mockMvc.perform(delete(DELETE_PATH).header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    public void marketDirect_권한_401_403() throws Exception {
+        mockMvc.perform(post(MARKET_DIRECT_PATH).contentType(MediaType.APPLICATION_JSON).content(MARKET_DIRECT_BODY))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(post(MARKET_DIRECT_PATH).contentType(MediaType.APPLICATION_JSON).content(MARKET_DIRECT_BODY)
+                        .header("Authorization", "Bearer " + userToken))
+                .andExpect(status().isForbidden());
+        verify(marketDirectInvoiceService, never()).register(any());
+    }
+
+    @Test
+    public void testMarketDirectWithAdminTokenReturnsOk() throws Exception {
+        mockMvc.perform(post(MARKET_DIRECT_PATH).contentType(MediaType.APPLICATION_JSON).content(MARKET_DIRECT_BODY)
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("SUCCESS"));
+
+        ArgumentCaptor<MarketDirectInvoiceRequest> request = ArgumentCaptor.forClass(MarketDirectInvoiceRequest.class);
+        verify(marketDirectInvoiceService).register(request.capture());
+        assertThat(request.getValue().orderShipmentId()).isEqualTo(10L);
+        assertThat(request.getValue().deliveryCompanyCode()).isEqualTo("CJGLS");
+        assertThat(request.getValue().invoiceNumber()).isEqualTo("555000111222");
     }
 }

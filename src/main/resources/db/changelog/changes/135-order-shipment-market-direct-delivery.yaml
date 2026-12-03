@@ -1,0 +1,49 @@
+# 135-1 order_shipment.market_direct_delivery (sent to Coupang as market-direct; the representative row holds the real
+#       invoice) — FEATURE_2612_02 D6.
+# 135-2 MySQL only: BOOLEAN -> BIT(1) (134-2 pattern — Hibernate validate expects BIT). No data change.
+# Existing rows are not filled — every row starts false (D21).
+databaseChangeLog:
+
+  - changeSet:
+      id: 135-1-order-shipment-market-direct-delivery
+      author: oclyx
+      comment: "FEATURE_2612_02 D6: order_shipment.market_direct_delivery (BOOLEAN NOT NULL default false)."
+      changes:
+        - addColumn:
+            tableName: order_shipment
+            columns:
+              - column:
+                  name: market_direct_delivery
+                  type: BOOLEAN
+                  defaultValueBoolean: false
+                  constraints:
+                    nullable: false
+      rollback:
+        - dropColumn: { tableName: order_shipment, columnName: market_direct_delivery }
+
+  # MySQL only: abstract BOOLEAN -> TINYINT, but Hibernate expects BIT(1). Re-type + re-declare NOT NULL/DEFAULT
+  # (MySQL MODIFY drops them). Mirrors 134-2. H2 untouched.
+  - changeSet:
+      id: 135-2-order-shipment-market-direct-delivery-mysql-bit
+      author: oclyx
+      dbms: mysql
+      comment: "order_shipment.market_direct_delivery TINYINT -> BIT(1) to satisfy Hibernate schema validation."
+      changes:
+        - modifyDataType:
+            tableName: order_shipment
+            columnName: market_direct_delivery
+            newDataType: BIT(1)
+        - addNotNullConstraint:
+            tableName: order_shipment
+            columnName: market_direct_delivery
+            columnDataType: BIT(1)
+            defaultNullValue: false
+        - addDefaultValue:
+            tableName: order_shipment
+            columnName: market_direct_delivery
+            defaultValueBoolean: false
+      rollback:
+        - modifyDataType:
+            tableName: order_shipment
+            columnName: market_direct_delivery
+            newDataType: BOOLEAN

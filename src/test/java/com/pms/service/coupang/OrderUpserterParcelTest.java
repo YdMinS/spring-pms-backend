@@ -245,6 +245,19 @@ class OrderUpserterParcelTest {
         verify(shipmentParcelRepository, never()).save(any());
     }
 
+    /** A market-direct bundle keeps its real-invoice representative — the sync makes no 777777777777 row (FEATURE_2612_02 D7). */
+    @Test
+    void testSyncSkipsMarketDirectBundle() {
+        given(orderShipmentRepository.findByOrder_IdAndExternalShipmentId(any(), anyString()))
+                .willReturn(Optional.of(OrderShipment.builder().id(SHIPMENT_ID).externalShipmentId(BOX_ID)
+                        .marketDirectDelivery(true).build()));
+
+        upserter.upsertBox(account, box(boxWithInvoice("777777777777", "업체직송")));
+
+        assertThat(parcels).isEmpty();
+        verify(shipmentParcelRepository, never()).save(any());
+    }
+
     // ---- fixtures -------------------------------------------------------------------------------
 
     /** Old representative {@code 111111111111} (seq 1); the bundle's rows come back from {@code parcels} by seq. */

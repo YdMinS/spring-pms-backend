@@ -49,11 +49,16 @@ public record OrderDetailResponse(
      * @param boxPackageId the id of that box — only for {@code PACKED}, otherwise null
      * @param items        what went into the box, merged per product — only for {@code PACKED}, otherwise empty
      * @param orderShipmentId the delivery bundle of this parcel (FEATURE_2611_35 §3-3)
-     * @param representative  true = the invoice sent to the marketplace (FEATURE_2611_35 D27)
+     * @param representative  true = the invoice sent to the marketplace (FEATURE_2611_35 D27), or the real invoice of
+     *                        a market-direct bundle (FEATURE_2612_02 D3)
+     * @param marketDirectDelivery the bundle's order_shipment.market_direct_delivery (FEATURE_2612_02 D4 · D6)
+     * @param marketDirectPlaceholder representative row with 777777777777 — the 「실제 송장 등록(업체직송 처리)」 button
+     *                        shows (FEATURE_2612_02 D20)
      */
     public record ParcelView(Long parcelId, String invoiceNumber, String carrierName, Integer parcelSeq,
                              ParcelStatus status, LocalDateTime packedAt, String boxName, Long boxPackageId,
-                             List<ParcelItemView> items, Long orderShipmentId, boolean representative) {
+                             List<ParcelItemView> items, Long orderShipmentId, boolean representative,
+                             boolean marketDirectDelivery, boolean marketDirectPlaceholder) {
     }
 
     /** One packed product: its photo ({@code Product.imageUrl} as stored), name and quantity. */

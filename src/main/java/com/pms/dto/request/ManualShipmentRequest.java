@@ -33,6 +33,9 @@ import java.util.List;
  * <p>{@code extraInvoiceNumbers} = the extra box labels kept only here, never sent to the marketplace
  * (FEATURE_2611_35 D3); refused with an 11st {@code SPLIT} (D12).
  *
+ * <p>{@code marketDirectDelivery} = Coupang only — send DIRECT · 777777777777 to Coupang and keep the typed real invoice
+ * here (FEATURE_2612_02 D5 ①).
+ *
  * <p>Record → accessors are generated (no Lombok).
  */
 public record ManualShipmentRequest(
@@ -46,7 +49,8 @@ public record ManualShipmentRequest(
         @Valid List<Split> splits,
         @Valid List<RecordChoice> records,
         List<@NotBlank(message = "송장번호는 필수입니다")
-             @Size(max = 50, message = "송장번호는 50자 이하여야 합니다") String> extraInvoiceNumbers) {
+             @Size(max = 50, message = "송장번호는 50자 이하여야 합니다") String> extraInvoiceNumbers,
+        Boolean marketDirectDelivery) {
 
     /** {@code mode} values (FEATURE_2610_17 / D64). */
     public static final String MODE_ALL = "ALL";
@@ -68,6 +72,19 @@ public record ManualShipmentRequest(
     public ManualShipmentRequest(Long orderItemId, String deliveryCompanyCode, String invoiceNumber, String mode,
                                  List<Long> orderItemIds, List<Split> splits, List<RecordChoice> records) {
         this(orderItemId, deliveryCompanyCode, invoiceNumber, mode, orderItemIds, splits, records, null);
+    }
+
+    /** The request before FEATURE_2612_02 — not market-direct. */
+    public ManualShipmentRequest(Long orderItemId, String deliveryCompanyCode, String invoiceNumber, String mode,
+                                 List<Long> orderItemIds, List<Split> splits, List<RecordChoice> records,
+                                 List<String> extraInvoiceNumbers) {
+        this(orderItemId, deliveryCompanyCode, invoiceNumber, mode, orderItemIds, splits, records, extraInvoiceNumbers,
+                null);
+    }
+
+    /** true = the market-direct box was checked; null = false (FEATURE_2612_02 D5 ①). */
+    public boolean wantsMarketDirectDelivery() {
+        return Boolean.TRUE.equals(marketDirectDelivery);
     }
 
     /** One invoice of a {@code SPLIT} send. */

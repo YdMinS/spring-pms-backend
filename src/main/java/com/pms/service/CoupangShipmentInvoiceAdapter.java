@@ -106,6 +106,8 @@ public class CoupangShipmentInvoiceAdapter implements ShipmentInvoiceAdapter {
         // 송장업로드 성공 시 status 를 갱신할 DB 라인(박스 단위).
         // 폴백으로 확정된 주문도 조회 시점에 적재되므로(PLAN 2609_13 D9) 여기 편입된다.
         Map<String, List<OrderLine>> dbLinesByBoxId = new LinkedHashMap<>();
+        // FEATURE_2612_02 R2 · D19: every order of the file with its account (already shipped ones included).
+        Map<String, Long> accountIdByOrderId = new LinkedHashMap<>();
         int matchedOrders = 0;
 
         for (Map.Entry<String, List<OrderLine>> order : orders.entrySet()) {
@@ -115,6 +117,7 @@ public class CoupangShipmentInvoiceAdapter implements ShipmentInvoiceAdapter {
             // 🔴 실물 박스 저장은 여기 한 곳이다(PLAN 2609_40 D8·D30) — 전송 전, 상태 필터 전.
             //    전량 발송 완료로 아래에서 skip 되는 주문도 송장은 이미 발급됐으므로 박스를 남긴다.
             invoiceWriteBack.recordParcels(orderId, lines, invoicesByOrderId.get(orderId), carrierCodeCache);
+            accountIdByOrderId.put(orderId, account.getId());
             // 한 주문에 박스가 여러 개면 박스마다 상태가 다를 수 있다(order_line.status = box.status 의 거울).
             List<OrderLine> sendable = lines.stream()
                     .filter(this::sendable)
@@ -133,24 +136,46 @@ public class CoupangShipmentInvoiceAdapter implements ShipmentInvoiceAdapter {
         }
 
         matchedOrders += fallback(file.missingOrderIds(), unmatched, skipped, accountById, linesByAccount,
-                dbLinesByBoxId, invoicesByOrderId, carrierCodeCache);
+                dbLinesByBoxId, invoicesByOrderId, carrierCodeCache, accountIdByOrderId);
+        // FEATURE_2612_02 D5 ② · D18: orders whose invoice was first used by another account go as market-direct.
+        Set<String> directOrderIds = MarketDirectDelivery.directOrderIds(invoicesByOrderId, accountIdByOrderId);
 
         int succeeded = 0;
         List<FailedBox> failed = new ArrayList<>();
         for (Map.Entry<Long, List<InvoiceLine>> entry : linesByAccount.entrySet()) {
             MarketplaceAccount account = accountById.get(entry.getKey());
-            List<InvoiceLine> lines = entry.getValue();
-            try {
-                AccountResult result = sendBatch(account, lines, invoicesByOrderId);
-                succeeded += result.succeeded();
-                invoiceWriteBack.markDeparted(result.succeededBoxIds(), dbLinesByBoxId);
-                failed.addAll(result.failed());
-            } catch (Exception e) {
-                // 계정 격리: 이 계정의 박스 전체를 실패로(메시지=예외), 다른 계정 배치는 유지.
-                log.warn("발송처리 계정 배치 실패: account={} platform={}",
-                        account.getId(), account.getPlatform(), e);
-                for (String boxId : distinctBoxIds(lines)) {
-                    failed.add(new FailedBox(boxId, "ERROR", e.getMessage()));
+            List<InvoiceLine> lines = new ArrayList<>();
+            List<InvoiceLine> directLines = new ArrayList<>();
+            for (InvoiceLine line : entry.getValue()) {
+                (directOrderIds.contains(line.orderId()) ? directLines : lines).add(line);
+            }
+            if (!lines.isEmpty()) {
+                try {
+                    AccountResult result = sendBatch(account, lines, invoicesByOrderId);
+                    succeeded += result.succeeded();
+                    invoiceWriteBack.markDeparted(result.succeededBoxIds(), dbLinesByBoxId);
+                    failed.addAll(result.failed());
+                } catch (Exception e) {
+                    // Account isolation: every box of this account fails (message = exception); other accounts go on.
+                    log.warn("발송처리 계정 배치 실패: account={} platform={}",
+                            account.getId(), account.getPlatform(), e);
+                    for (String boxId : distinctBoxIds(lines)) {
+                        failed.add(new FailedBox(boxId, "ERROR", e.getMessage()));
+                    }
+                }
+            }
+            if (!directLines.isEmpty()) {
+                try {
+                    AccountResult result = sendDirectBatch(account, directLines);
+                    succeeded += result.succeeded();
+                    invoiceWriteBack.markDeparted(result.succeededBoxIds(), dbLinesByBoxId);
+                    invoiceWriteBack.markMarketDirectDelivery(result.succeededBoxIds(), dbLinesByBoxId);
+                    failed.addAll(result.failed());
+                } catch (Exception e) {
+                    log.warn("market-direct batch failed: account={}", account.getId(), e);
+                    for (String boxId : distinctBoxIds(directLines)) {
+                        failed.add(new FailedBox(boxId, "ERROR", e.getMessage()));
+                    }
                 }
             }
         }
@@ -178,12 +203,29 @@ public class CoupangShipmentInvoiceAdapter implements ShipmentInvoiceAdapter {
         if (InternalStageMarkets.hasInternalStage(boxLines)) {
             throw new IllegalArgumentException(ShipmentConfirmServiceImpl.INTERNAL_STAGE_MANUAL_MESSAGE);
         }
+        // FEATURE_2612_02 D15 (R3 a): a market-direct bundle changes only our own parcel rows — Coupang keeps
+        // 777777777777, so it is not called.
+        if (anchor.getOrderShipment() != null && anchor.getOrderShipment().isMarketDirectDelivery()) {
+            String code = carrierCodeService.validateDeliveryCompanyCode(request.deliveryCompanyCode(),
+                    account.getPlatform());
+            MarketDirectDelivery.requireRealInvoice(invoiceNumber, code);
+            shipmentParcelRecorder.syncMarketInvoices(anchor.getOrderShipment(), List.of(invoiceNumber), code, null);
+            return new ManualShipmentResult(externalOrderId, boxId, "UPDATE", 0, 1, List.of(), null, List.of(), true);
+        }
         // 3) 모드 판정 = 앵커 상태(박스 상태의 거울). 클라이언트는 관여하지 않는다(D3).
         boolean update = anchor.getStatus() != null && UPDATE_MODE_STATUSES.contains(anchor.getStatus());
+        // FEATURE_2612_02 D20 (R3 b): a shipped bundle is never switched to market-direct.
+        if (request.wantsMarketDirectDelivery() && update) {
+            throw new IllegalArgumentException(MarketDirectDelivery.UPDATE_MODE_MESSAGE);
+        }
+        boolean direct = request.wantsMarketDirectDelivery();
         String mode = update ? "UPDATE" : "CREATE";
         // 택배사 코드를 먼저 해석한다 — 미등록이면 400 이므로 설정(경로)을 읽기 전에 끝낸다.
         String deliveryCompanyCode = carrierCodeService
                 .validateDeliveryCompanyCode(request.deliveryCompanyCode(), account.getPlatform());
+        if (direct) {
+            MarketDirectDelivery.requireRealInvoice(invoiceNumber, deliveryCompanyCode);
+        }
         String path = (update ? coupangProperties.getUpdateInvoicesPath() : coupangProperties.getInvoicesPath())
                 .replace("{vendorId}", CoupangCredentials.of(account).getVendorId());
 
@@ -199,13 +241,17 @@ public class CoupangShipmentInvoiceAdapter implements ShipmentInvoiceAdapter {
         List<InvoiceLine> lines = toInvoiceLines(boxLines);
         AccountResult result;
         try {
-            result = postInvoices(account, lines, orderId -> invoiceNumber, deliveryCompanyCode, path);
+            // FEATURE_2612_02 D2 · D14 (R3 c): Coupang gets DIRECT · 777777777777; our row keeps the real invoice.
+            result = direct
+                    ? postInvoices(account, lines, orderId -> MarketDirectDelivery.INVOICE_NUMBER,
+                            MarketDirectDelivery.CARRIER_CODE, path)
+                    : postInvoices(account, lines, orderId -> invoiceNumber, deliveryCompanyCode, path);
         } catch (Exception e) {
             // 일괄 경로의 계정 격리와 같은 형태로 실패 1건을 만든다(예외를 500 으로 새게 두지 않는다).
             log.warn("단건 발송처리 전송 실패: orderItemId={} box={} mode={}",
                     request.orderItemId(), boxId, mode, e);
             return new ManualShipmentResult(externalOrderId, boxId, mode,
-                    lines.size(), 0, List.of(new FailedBox(boxId, "ERROR", e.getMessage())), null);
+                    lines.size(), 0, List.of(new FailedBox(boxId, "ERROR", e.getMessage())), null, List.of(), direct);
         }
         // FEATURE_2611_35 D26: the edited invoice replaces the old representative
         if (update && result.succeeded() > 0) {
@@ -225,13 +271,16 @@ public class CoupangShipmentInvoiceAdapter implements ShipmentInvoiceAdapter {
             Map<String, List<OrderLine>> byBox = new LinkedHashMap<>();
             invoiceWriteBack.registerWriteBack(boxLines, byBox);
             invoiceWriteBack.markDeparted(result.succeededBoxIds(), byBox);
+            if (direct) {
+                invoiceWriteBack.markMarketDirectDelivery(result.succeededBoxIds(), byBox);
+            }
             resultStatus = InvoiceWriteBack.STATUS_SHIPPED.name();
         }
         log.info("단건 발송처리: orderId={} box={} mode={} lines={} succeeded={} failed={}",
                 externalOrderId, boxId, mode,
                 lines.size(), result.succeeded(), result.failed().size());
         return new ManualShipmentResult(externalOrderId, boxId, mode,
-                lines.size(), result.succeeded(), result.failed(), resultStatus);
+                lines.size(), result.succeeded(), result.failed(), resultStatus, List.of(), direct);
     }
 
     @Override
@@ -319,7 +368,8 @@ public class CoupangShipmentInvoiceAdapter implements ShipmentInvoiceAdapter {
                          Map<Long, List<InvoiceLine>> linesByAccount,
                          Map<String, List<OrderLine>> dbLinesByBoxId,
                          Map<String, List<String>> invoicesByOrderId,
-                         Map<Platform, String> carrierCodeCache) {
+                         Map<Platform, String> carrierCodeCache,
+                         Map<String, Long> accountIdByOrderId) {
         if (candidates.isEmpty()) {
             return 0;                       // 정상 경로: 쿠팡 호출 0회
         }
@@ -361,6 +411,7 @@ public class CoupangShipmentInvoiceAdapter implements ShipmentInvoiceAdapter {
             }
 
             if (hit.lines().isEmpty()) {              // 이 분기에서 skippedStatus 는 non-null 이 보장된다
+                accountIdByOrderId.put(orderId, hit.account().getId());   // FEATURE_2612_02 D19
                 skipped.add(new SkippedOrder(orderId, hit.skippedStatus(),
                         ShipmentConfirmResult.ALREADY_SHIPPED_REASON));
                 consecutiveFailures = 0;              // 응답은 정상이다 — 스킵은 실패가 아니다
@@ -371,6 +422,7 @@ public class CoupangShipmentInvoiceAdapter implements ShipmentInvoiceAdapter {
             consecutiveFailures = 0;
             resolved++;
             MarketplaceAccount account = hit.account();
+            accountIdByOrderId.put(orderId, account.getId());           // FEATURE_2612_02 R2
             accountById.putIfAbsent(account.getId(), account);
             linesByAccount.computeIfAbsent(account.getId(), k -> new ArrayList<>()).addAll(hit.lines());
             // 조회 시점에 적재했으므로(fetchOrderLines) 이 주문도 write-back 대상이 된다(PLAN 2609_13 D9).
@@ -493,6 +545,17 @@ public class CoupangShipmentInvoiceAdapter implements ShipmentInvoiceAdapter {
                 .replace("{vendorId}", CoupangCredentials.of(account).getVendorId());
         return postInvoices(account, lines, orderId -> InvoiceWriteBack.representativeInvoice(invoicesByOrderId, orderId),
                 deliveryCompanyCode, path);
+    }
+
+    /**
+     * Market-direct orders of the result file (FEATURE_2612_02 D5 ② · D18): Coupang gets DIRECT · 777777777777; the
+     * parcel rows keep the file's real invoice (recordParcels ran before the send).
+     */
+    private AccountResult sendDirectBatch(MarketplaceAccount account, List<InvoiceLine> lines) throws Exception {
+        String path = coupangProperties.getInvoicesPath()
+                .replace("{vendorId}", CoupangCredentials.of(account).getVendorId());
+        return postInvoices(account, lines, orderId -> MarketDirectDelivery.INVOICE_NUMBER,
+                MarketDirectDelivery.CARRIER_CODE, path);
     }
 
     /**

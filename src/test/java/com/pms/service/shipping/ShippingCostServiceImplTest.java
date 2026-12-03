@@ -167,6 +167,26 @@ class ShippingCostServiceImplTest {
         verifyNoInteractions(shipmentParcelRepository, carrierRateRepository, platformCarrierCodeRepository);
     }
 
+    @Test
+    void testCombinedParcelsCountOnce() {
+        // FEATURE_2612_02 D9: two rows closed together for one real box pay one delivery.
+        given(platformCarrierCodeRepository.findAllWithCarrier()).willReturn(List.of(
+                PlatformCarrierCode.builder().id(1L).carrier(carrier).platform(Platform.COUPANG)
+                        .deliveryCompanyCode("CJGLS").build()));
+        given(carrierRateRepository.findAllWithCarrier()).willReturn(List.of(
+                rate(1L, LocalDate.of(2026, 10, 1), "3000"),
+                rate(2L, LocalDate.of(2026, 11, 3), "3200")));
+        LocalDateTime packedAt = LocalDateTime.of(2026, 11, 2, 10, 0);
+        given(shipmentParcelRepository.findForShippingCost(any(), any(), any(), any())).willReturn(List.of(
+                packed(10L, account11, packedAt, "CJGLS").toBuilder().invoiceNumber("555000111222").build(),
+                packed(11L, account11, packedAt, "CJGLS").toBuilder().invoiceNumber("555000111222").build()));
+
+        ShippingCostByChannelResponse response =
+                service.byChannel(LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 30));
+
+        assertCounts(response.total(), 1, "3300", 0, 0);
+    }
+
     // ── fixtures ────────────────────────────────────────────────────────────
 
     private CarrierRate rate(Long id, LocalDate effectiveDate, String cost) {

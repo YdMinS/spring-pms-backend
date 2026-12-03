@@ -74,4 +74,13 @@ public class OrderShipment extends BaseEntity {
     @Enumerated(EnumType.STRING)
     @Column(name = "internal_stage", length = 30, updatable = false)
     private InternalShipmentStage internalStage;
+
+    /**
+     * Sent to Coupang as market-direct (DIRECT · 777777777777); the bundle's representative row holds the real
+     * invoice (FEATURE_2612_02 D3 · D6). updatable = false — the only write path is
+     * OrderShipmentRepository.markMarketDirectDelivery.
+     */
+    @Column(name = "market_direct_delivery", nullable = false, updatable = false)
+    @Builder.Default
+    private boolean marketDirectDelivery = false;
 }

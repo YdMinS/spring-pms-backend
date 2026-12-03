@@ -14,6 +14,7 @@ import com.pms.repository.CarrierRateRepository;
 import com.pms.repository.PlatformCarrierCodeRepository;
 import com.pms.repository.ShipmentParcelRepository;
 import com.pms.service.coupang.SyncWindow;
+import com.pms.service.packing.CombinedParcels;
 import com.pms.service.packing.ParcelTimes;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -28,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeMap;
 
 /**
@@ -39,6 +41,7 @@ import java.util.TreeMap;
  *   <li>packed → counted; its rate on that day × (1 + VAT) via {@link CarrierRate#chargeWithVat} is added, or it is
  *       counted as unknown amount when no rate is found (D7)</li>
  *   <li>pending → counted as unpacked (D25)</li>
+ *   <li>a packed row closed together with a cheaper-id row of the same box (not the {@link CombinedParcels#costCarrier}) is skipped entirely (FEATURE_2612_02 D9)</li>
  * </ul>
  *
  * <p>❌ Rate lookup lives in {@link DeliveryChargeBook} and rounding in {@link CarrierRate#chargeWithVat} only — do
@@ -74,7 +77,12 @@ public class ShippingCostServiceImpl implements ShippingCostService {
         Map<Long, Tally> accountTallies = new TreeMap<>();
         Tally total = new Tally();
 
-        for (ShipmentParcel parcel : parcels(period)) {
+        List<ShipmentParcel> parcels = parcels(period);
+        Set<Long> skipped = CombinedParcels.nonCarrierIds(parcels);
+        for (ShipmentParcel parcel : parcels) {
+            if (skipped.contains(parcel.getId())) {
+                continue;
+            }
             LocalDate day = kstDay(parcel);
             if (day == null) {
                 continue;
@@ -123,7 +131,12 @@ public class ShippingCostServiceImpl implements ShippingCostService {
         }
 
         DeliveryChargeBook book = book();
-        for (ShipmentParcel parcel : parcels(period)) {
+        List<ShipmentParcel> parcels = parcels(period);
+        Set<Long> skipped = CombinedParcels.nonCarrierIds(parcels);
+        for (ShipmentParcel parcel : parcels) {
+            if (skipped.contains(parcel.getId())) {
+                continue;
+            }
             MarketplaceAccount account = parcel.getOrderShipment().getOrder().getMarketplaceAccount();
             if (sellerId != null && !Objects.equals(account.getSeller().getId(), sellerId)) {
                 continue;

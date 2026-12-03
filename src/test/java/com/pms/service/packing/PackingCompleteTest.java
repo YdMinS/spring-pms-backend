@@ -38,6 +38,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static com.pms.service.packing.PackingFixtures.BOX_ID;
+import static com.pms.service.packing.PackingFixtures.INVOICE;
 import static com.pms.service.packing.PackingFixtures.LINE_ID;
 import static com.pms.service.packing.PackingFixtures.OTHER_LINE_ID;
 import static com.pms.service.packing.PackingFixtures.OTHER_PARCEL_ID;
@@ -46,12 +47,14 @@ import static com.pms.service.packing.PackingFixtures.PRODUCT_ID;
 import static com.pms.service.packing.PackingFixtures.SHIPMENT_ID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.willThrow;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -326,5 +329,96 @@ class PackingCompleteTest {
         ProductListingOption option = ProductListingOption.builder().id(71L).productListing(cell).build();
         return PackingFixtures.line(lineId, shipment, OrderStatus.SHIPPED, orderQty, 0)
                 .toBuilder().productListingOption(option).build();
+    }
+
+    // ── FEATURE_2612_02 D8 · D9 · D16: rows of other bundles sharing the real invoice close together ──
+
+    private static final Long OTHER_SHIPMENT_ID = 501L;
+
+    /** Bundle A (500 · ORD-1) row 900 and bundle B (501 · ORD-2) row 901 share {@code INVOICE}; one line each. */
+    private void givenCombined(OrderShipment bundleA) {
+        OrderShipment bundleB = PackingFixtures.shipment(OTHER_SHIPMENT_ID, "ORD-2");
+        ShipmentParcel p900 = PackingFixtures.parcel(PARCEL_ID, bundleA, ParcelStatus.PENDING, 1);
+        ShipmentParcel p901 = PackingFixtures.parcel(OTHER_PARCEL_ID, bundleB, ParcelStatus.PENDING, 1).toBuilder()
+                .invoiceNumber(INVOICE).build();
+        given(parcelRepository.findById(PARCEL_ID)).willReturn(Optional.of(p900));
+        given(parcelRepository.findByInvoiceNumberOrderByIdAsc(INVOICE)).willReturn(List.of(p900, p901));
+        given(orderLineRepository.findByOrderShipment_Id(SHIPMENT_ID))
+                .willReturn(List.of(PackingFixtures.line(LINE_ID, bundleA)));
+        given(orderLineRepository.findByOrderShipment_Id(OTHER_SHIPMENT_ID))
+                .willReturn(List.of(PackingFixtures.line(OTHER_LINE_ID, bundleB)));
+        // lenient: the per-bundle last-box check stops at the first failing bundle (D16).
+        lenient().when(parcelRepository.findByOrderShipment_IdOrderByParcelSeqAsc(SHIPMENT_ID))
+                .thenReturn(List.of(p900));
+        lenient().when(parcelRepository.findByOrderShipment_IdOrderByParcelSeqAsc(OTHER_SHIPMENT_ID))
+                .thenReturn(List.of(p901));
+        given(stockOutService.remaining(anyCollection())).willAnswer(invocation ->
+                PackingFixtures.echo(invocation.<Collection<OrderLine>>getArgument(0), 1, 0));
+    }
+
+    private void givenCombinedSaves() {
+        given(packageRepository.findById(BOX_ID)).willReturn(Optional.of(Package.builder().id(BOX_ID).type("소형박스")
+                .cost(new BigDecimal("500")).boxKind(BoxKind.PURCHASED).build()));
+        given(productRepository.findAllById(anyCollection()))
+                .willReturn(List.of(PackingFixtures.product(PRODUCT_ID, "양말A", "8801234567890")));
+        given(parcelRepository.save(any(ShipmentParcel.class))).willAnswer(inv -> inv.getArgument(0));
+    }
+
+    private List<ShipmentParcel> savedParcels() {
+        ArgumentCaptor<ShipmentParcel> captor = ArgumentCaptor.forClass(ShipmentParcel.class);
+        verify(parcelRepository, times(2)).save(captor.capture());
+        return captor.getAllValues();
+    }
+
+    @Test
+    void testCompleteClosesEveryCombinedParcel() {
+        givenCombined(shipment);
+        givenCombinedSaves();
+
+        ParcelCompleteResponse response =
+                service.complete(PARCEL_ID, request(item(LINE_ID, 1), item(OTHER_LINE_ID, 1)));
+
+        List<ShipmentParcel> saved = savedParcels();
+        assertThat(saved).extracting(ShipmentParcel::getId).containsExactly(PARCEL_ID, OTHER_PARCEL_ID);
+        assertThat(saved).allMatch(p -> p.getStatus() == ParcelStatus.PACKED);
+        assertThat(saved.get(0).getPackedAt()).isNotNull().isEqualTo(saved.get(1).getPackedAt());
+        assertThat(saved).allMatch(p -> p.getBoxPackage().getId().equals(BOX_ID));
+        assertThat(saved.get(0).getActualBoxCost()).isEqualByComparingTo("500");
+        assertThat(saved.get(1).getActualBoxCost()).isEqualByComparingTo("0");
+
+        ArgumentCaptor<ShipmentParcelItem> items = ArgumentCaptor.forClass(ShipmentParcelItem.class);
+        verify(parcelItemRepository, times(2)).save(items.capture());
+        assertThat(items.getAllValues())
+                .extracting(item -> item.getOrderLine().getId(), item -> item.getShipmentParcel().getId())
+                .containsExactly(tuple(LINE_ID, PARCEL_ID),
+                        tuple(OTHER_LINE_ID, OTHER_PARCEL_ID));
+        verify(boxRecipeService, times(1)).remember(anyList(), eq(BOX_ID));
+        verify(parcelStatusRecorder, times(2)).record(any(ShipmentParcel.class), eq(ParcelStatus.PENDING),
+                eq(ParcelStatus.PACKED), any());
+        assertThat(response.parcelId()).isEqualTo(PARCEL_ID);
+        assertThat(response.packedQty()).isEqualTo(2);
+    }
+
+    @Test
+    void testCompleteCostCarrierSkipsMarketDirectBundle() {
+        givenCombined(shipment.toBuilder().marketDirectDelivery(true).build());
+        givenCombinedSaves();
+
+        service.complete(PARCEL_ID, request(item(LINE_ID, 1), item(OTHER_LINE_ID, 1)));
+
+        List<ShipmentParcel> saved = savedParcels();
+        assertThat(saved.get(0).getActualBoxCost()).isEqualByComparingTo("0");
+        assertThat(saved.get(1).getActualBoxCost()).isEqualByComparingTo("500");
+    }
+
+    @Test
+    void testCompleteChecksLastParcelPerBundle() {
+        givenCombined(shipment);
+
+        assertThatThrownBy(() -> service.complete(PARCEL_ID, request(item(OTHER_LINE_ID, 1))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("남은 물품을 모두 담아야 합니다");
+
+        verify(parcelRepository, never()).save(any());
     }
 }

@@ -30,6 +30,7 @@ import com.pms.repository.ShipmentParcelItemRepository;
 import com.pms.repository.ShipmentParcelRepository;
 import com.pms.repository.ShipmentParcelStatusLogRepository;
 import com.pms.service.InvoiceNumbers;
+import com.pms.service.MarketDirectDelivery;
 import com.pms.service.MasterChannelConfigService;
 import com.pms.service.coupang.SyncWindow;
 import com.pms.service.stock.RemainingLine;
@@ -49,6 +50,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -96,8 +98,16 @@ public class PackingServiceImpl implements PackingService {
         // 벗기지 않으면 "2558-2825-3026" 으로 친 사용자가 자기 박스를 못 연다.
         String normalized = InvoiceNumbers.normalize(invoiceNumber);
         String scanned = normalized == null ? "" : normalized;
-        ShipmentParcel parcel = parcelRepository.findByInvoiceNumberOrderByIdAsc(scanned).stream()
+        if (MarketDirectDelivery.INVOICE_NUMBER.equals(scanned)) {
+            // FEATURE_2612_02 D13: the market-direct placeholder is not a box — the worker must scan the real invoice.
+            throw new IllegalArgumentException(MarketDirectDelivery.SCAN_PLACEHOLDER_MESSAGE);
+        }
+        List<ShipmentParcel> found = parcelRepository.findByInvoiceNumberOrderByIdAsc(scanned);
+        // FEATURE_2612_02 R7: the base row is the first PENDING row of the invoice, else the first row.
+        ShipmentParcel parcel = found.stream()
+                .filter(p -> p.getStatus() == ParcelStatus.PENDING)
                 .findFirst()
+                .or(() -> found.stream().findFirst())
                 .orElseThrow(() -> new BusinessException(
                         "송장번호를 찾을 수 없습니다: " + scanned, HttpStatus.NOT_FOUND));
 
@@ -106,10 +116,19 @@ public class PackingServiceImpl implements PackingService {
         if (parcel.getStatus() != ParcelStatus.PENDING) {
             // 이미 닫힌 박스는 예외가 아니다 — 화면이 상태를 보고 안내한다.
             return new PackingScanResponse(parcelView(parcel, siblings.size()), orderView(parcel),
-                    List.of(), List.of(), List.of(), false);
+                    List.of(), List.of(), List.of(), false, List.of());
         }
 
-        List<OrderLine> lines = packingLines(shipmentId);
+        // FEATURE_2612_02 D8: every PENDING row of the same invoice in another bundle opens on this screen too.
+        List<ShipmentParcel> group = combinedGroup(parcel);
+        List<OrderLine> lines = new ArrayList<>();
+        Map<Long, ShipmentParcel> parcelByLineId = new LinkedHashMap<>();
+        for (ShipmentParcel row : group) {
+            for (OrderLine line : packingLines(row.getOrderShipment().getId())) {
+                lines.add(line);
+                parcelByLineId.put(line.getId(), row);
+            }
+        }
         Map<Long, OrderLine> linesById = byId(lines);
         List<RemainingLine> remainingLines = stockOutService.remaining(lines);
 
@@ -118,6 +137,7 @@ public class PackingServiceImpl implements PackingService {
         Map<Long, Product> products = productsOf(remainingLines);
         for (RemainingLine remainingLine : remainingLines) {
             OrderLine line = linesById.get(remainingLine.orderLineId());
+            ShipmentParcel lineParcel = parcelByLineId.get(line.getId());
             if (remainingLine.failed()) {
                 unexpanded.add(new OutboundUnexpandedView(line.getId(),
                         line.getOrder().getExternalOrderId(), line.getItemName(),
@@ -133,8 +153,28 @@ public class PackingServiceImpl implements PackingService {
                                 p.productId(), p.productName(),
                                 product == null ? null : product.getBarcodeId(),
                                 p.remainingQty(),
-                                product == null ? null : product.getImageUrl()));
+                                product == null ? null : product.getImageUrl(),
+                                lineParcel.getId(),
+                                line.getOrder().getExternalOrderId(),
+                                sellerNameOf(lineParcel)));
                     });
+        }
+
+        List<PackingScanResponse.CombinedParcelView> combinedParcels = new ArrayList<>();
+        boolean baseIsLast = false;
+        for (ShipmentParcel row : group) {
+            Long rowShipmentId = row.getOrderShipment().getId();
+            List<ShipmentParcel> rowSiblings = rowShipmentId.equals(shipmentId)
+                    ? siblings : parcelRepository.findByOrderShipment_IdOrderByParcelSeqAsc(rowShipmentId);
+            // D16: the last-box rule stays per delivery bundle.
+            boolean rowIsLast = isLastParcel(rowSiblings,
+                    totalRemainingQty(remainingOf(remainingLines, parcelByLineId, row)));
+            if (row == parcel) {
+                baseIsLast = rowIsLast;
+            }
+            combinedParcels.add(new PackingScanResponse.CombinedParcelView(row.getId(),
+                    row.getOrderShipment().getOrder().getExternalOrderId(), sellerNameOf(row),
+                    row.getOrderShipment().isMarketDirectDelivery(), rowIsLast));
         }
 
         return new PackingScanResponse(
@@ -144,7 +184,8 @@ public class PackingServiceImpl implements PackingService {
                 // 아직 담은 것이 없으므로 추천할 조합도 없다 — 화면이 담기 시작하면 다시 묻는다(D23).
                 List.of(),
                 unexpanded,
-                isLastParcel(siblings, totalRemainingQty(remainingLines)));
+                baseIsLast,
+                group.size() == 1 ? List.of() : combinedParcels);
     }
 
     @Override
@@ -208,7 +249,11 @@ public class PackingServiceImpl implements PackingService {
             return BarcodeLookupResponse.notRegistered();
         }
 
-        List<OrderLine> lines = packingLines(parcel.getOrderShipment().getId());
+        // FEATURE_2612_02 D8: an item of any bundle opened together belongs to this box.
+        List<OrderLine> lines = new ArrayList<>();
+        for (ShipmentParcel row : combinedGroup(parcel)) {
+            lines.addAll(packingLines(row.getOrderShipment().getId()));
+        }
         boolean inThisParcel = stockOutService.remaining(lines).stream()
                 .anyMatch(line -> line.remainingQty(product.getId()) > 0);
         return new BarcodeLookupResponse(true, product.getId(), product.getProductName(), inThisParcel);
@@ -236,7 +281,16 @@ public class PackingServiceImpl implements PackingService {
             throw new IllegalArgumentException("사용하지 않은 박스입니다");
         }
 
-        List<OrderLine> lines = packingLines(parcel.getOrderShipment().getId());
+        // FEATURE_2612_02 D8 · R8: the rows opened together are closed together.
+        List<ShipmentParcel> group = combinedGroup(parcel);
+        List<OrderLine> lines = new ArrayList<>();
+        Map<Long, ShipmentParcel> parcelByLineId = new LinkedHashMap<>();
+        for (ShipmentParcel row : group) {
+            for (OrderLine line : packingLines(row.getOrderShipment().getId())) {
+                lines.add(line);
+                parcelByLineId.put(line.getId(), row);
+            }
+        }
         Map<Long, OrderLine> linesById = byId(lines);
         List<RemainingLine> remainingLines = stockOutService.remaining(lines);
         if (remainingLines.stream().anyMatch(RemainingLine::failed)) {
@@ -272,11 +326,20 @@ public class PackingServiceImpl implements PackingService {
             }
         }
 
-        List<ShipmentParcel> siblings =
-                parcelRepository.findByOrderShipment_IdOrderByParcelSeqAsc(parcel.getOrderShipment().getId());
-        if (isLastParcel(siblings, totalRemaining) && packedQty < totalRemaining) {
-            // 🔴 D13: 마지막 박스가 물건이 남은 채 주문이 끝나는 것을 막는 유일한 검문소다.
-            throw new IllegalArgumentException("남은 물품을 모두 담아야 합니다");
+        for (ShipmentParcel row : group) {
+            List<ShipmentParcel> siblings =
+                    parcelRepository.findByOrderShipment_IdOrderByParcelSeqAsc(row.getOrderShipment().getId());
+            int rowRemaining = totalRemainingQty(remainingOf(remainingLines, parcelByLineId, row));
+            int rowPacked = packed.entrySet().stream()
+                    .filter(entry -> parcelByLineId.get(entry.getKey()) == row)
+                    .flatMap(entry -> entry.getValue().values().stream())
+                    .mapToInt(Integer::intValue)
+                    .sum();
+            // FEATURE_2612_02 D16: the last-box check stays per delivery bundle.
+            if (isLastParcel(siblings, rowRemaining) && rowPacked < rowRemaining) {
+                // 🔴 D13: the only checkpoint that stops a last box from ending the order with items left.
+                throw new IllegalArgumentException("남은 물품을 모두 담아야 합니다");
+            }
         }
 
         Package box = packageRepository.findById(request.boxPackageId())
@@ -305,7 +368,7 @@ public class PackingServiceImpl implements PackingService {
                 }
                 // ① 박스에 담긴 것 (항목마다 order_line_id, D2)
                 parcelItemRepository.save(ShipmentParcelItem.builder()
-                        .shipmentParcel(parcel)
+                        .shipmentParcel(parcelByLineId.get(lineEntry.getKey()))
                         .orderLine(line)
                         .product(product)
                         .quantity(productEntry.getValue())
@@ -323,9 +386,6 @@ public class PackingServiceImpl implements PackingService {
         }
         recipeQtyByProduct.forEach((productId, qty) -> recipeItems.add(new RecipeItem(productId, qty)));
 
-        // ③ 절약 3칸 (D4)
-        Savings savings = savings(packedQtyByLine, linesById, remainingById);
-
         // ④ Box memory (D24). The exception is swallowed, but BoxRecipeService joins this transaction, so a failure inside it still marks the completion rollback-only.
         try {
             boxRecipeService.remember(recipeItems, box.getId());
@@ -333,19 +393,40 @@ public class PackingServiceImpl implements PackingService {
             log.warn("box recipe was not remembered for parcel {} — the stock out stands", parcel.getId(), e);
         }
 
-        // ⑤ 박스를 닫는다 (D3)
-        ShipmentParcel saved = parcelRepository.save(parcel.toBuilder()
-                .status(ParcelStatus.PACKED)
-                .packedAt(LocalDateTime.now())
-                .packedBy(currentUsername())
-                .boxPackage(box)
-                .expectedBoxCost(savings.expectedBoxCost())
-                .actualBoxCost(box.getCost() == null ? BigDecimal.ZERO : box.getCost())
-                .expectedDeliveryCost(savings.expectedDeliveryCost())
-                .build());
-        // ⑥ History (FEATURE_2611_03 D16) — exceptions are swallowed, but a failed INSERT still rolls back the stock out
-        //   (same transaction); D17 holds only for failures before the save.
-        parcelStatusRecorder.record(saved, ParcelStatus.PENDING, ParcelStatus.PACKED, saved.getPackedBy());
+        // ⑤ Close the box (D3). FEATURE_2612_02 R8: every row of the group gets the same packedAt and box; only the
+        //   cost carrier carries the actual box cost (D9).
+        LocalDateTime packedAt = LocalDateTime.now();
+        String packedBy = currentUsername();
+        ShipmentParcel carrier = CombinedParcels.costCarrier(group);
+        ShipmentParcel saved = null;
+        for (ShipmentParcel row : group) {
+            // ③ The three savings columns (D4) — each row from its own lines.
+            Map<Long, Integer> rowPackedQtyByLine = new LinkedHashMap<>();
+            packedQtyByLine.forEach((lineId, qty) -> {
+                if (parcelByLineId.get(lineId) == row) {
+                    rowPackedQtyByLine.put(lineId, qty);
+                }
+            });
+            Savings savings = savings(rowPackedQtyByLine, linesById, remainingById);
+            BigDecimal actualBoxCost = row == carrier
+                    ? (box.getCost() == null ? BigDecimal.ZERO : box.getCost())
+                    : BigDecimal.ZERO;
+            ShipmentParcel savedRow = parcelRepository.save(row.toBuilder()
+                    .status(ParcelStatus.PACKED)
+                    .packedAt(packedAt)
+                    .packedBy(packedBy)
+                    .boxPackage(box)
+                    .expectedBoxCost(savings.expectedBoxCost())
+                    .actualBoxCost(actualBoxCost)
+                    .expectedDeliveryCost(savings.expectedDeliveryCost())
+                    .build());
+            // ⑥ History (FEATURE_2611_03 D16) — exceptions are swallowed, but a failed INSERT still rolls back the stock
+            //   out (same transaction); D17 holds only for failures before the save.
+            parcelStatusRecorder.record(savedRow, ParcelStatus.PENDING, ParcelStatus.PACKED, packedBy);
+            if (row == parcel) {
+                saved = savedRow;
+            }
+        }
 
         return new ParcelCompleteResponse(saved.getId(), saved.getStatus(), packedQty, notices,
                 saved.getExpectedBoxCost(), saved.getActualBoxCost(), saved.getExpectedDeliveryCost());
@@ -413,14 +494,33 @@ public class PackingServiceImpl implements PackingService {
         Package box = packageRepository.findById(boxPackageId)
                 .orElseThrow(() -> new IllegalArgumentException("상자를 찾을 수 없습니다"));
 
-        // 🔴 D4: only the box and its actual cost move — stock out, contents, packedAt, packedBy and the two
-        //    expected costs stay as the complete path wrote them.
-        ShipmentParcel saved = parcelRepository.save(parcel.toBuilder()
-                .boxPackage(box)
-                .actualBoxCost(box.getCost() == null ? BigDecimal.ZERO : box.getCost())
-                .build());
+        // FEATURE_2612_02 R10: the whole box moves — every row packed together with this one.
+        List<ShipmentParcel> group = CombinedParcels.packedTogether(parcel, parcel.getInvoiceNumber() == null
+                ? List.of() : parcelRepository.findByInvoiceNumberOrderByIdAsc(parcel.getInvoiceNumber()));
+        ShipmentParcel carrier = CombinedParcels.costCarrier(group);
 
-        List<ShipmentParcelItem> items = parcelItemRepository.findByShipmentParcel_Id(saved.getId());
+        // 🔴 D4: only the box and its actual cost move — stock out, contents, packedAt, packedBy and the two
+        //    expected costs stay as the complete path wrote them. Only the cost carrier carries the box cost (D9).
+        List<ShipmentParcel> savedRows = new ArrayList<>();
+        ShipmentParcel saved = null;
+        for (ShipmentParcel row : group) {
+            BigDecimal actualBoxCost = row == carrier
+                    ? (box.getCost() == null ? BigDecimal.ZERO : box.getCost())
+                    : BigDecimal.ZERO;
+            ShipmentParcel savedRow = parcelRepository.save(row.toBuilder()
+                    .boxPackage(box)
+                    .actualBoxCost(actualBoxCost)
+                    .build());
+            savedRows.add(savedRow);
+            if (row == parcel) {
+                saved = savedRow;
+            }
+        }
+
+        List<ShipmentParcelItem> items = new ArrayList<>();
+        for (ShipmentParcel savedRow : savedRows) {
+            items.addAll(parcelItemRepository.findByShipmentParcel_Id(savedRow.getId()));
+        }
         Map<Long, Integer> recipeQtyByProduct = new LinkedHashMap<>();
         items.forEach(item -> recipeQtyByProduct.merge(item.getProduct().getId(), item.getQuantity(), Integer::sum));
         List<RecipeItem> recipeItems = new ArrayList<>();
@@ -436,8 +536,11 @@ public class PackingServiceImpl implements PackingService {
             log.warn("box recipe was not moved for parcel {} — the box change is rolled back with it (same transaction)", saved.getId(), e);
         }
 
-        // D7 · D14: one 「상자 변경」 row (PACKED -> PACKED) by the person who changed it.
-        parcelStatusRecorder.recordBoxChange(saved, currentUsername());
+        // D7 · D14: one 「상자 변경」 row (PACKED -> PACKED) per row by the person who changed it.
+        String changedBy = currentUsername();
+        for (ShipmentParcel savedRow : savedRows) {
+            parcelStatusRecorder.recordBoxChange(savedRow, changedBy);
+        }
 
         int packedQty = items.stream().mapToInt(ShipmentParcelItem::getQuantity).sum();
         return new ParcelCompleteResponse(saved.getId(), saved.getStatus(), packedQty, List.of(),
@@ -520,6 +623,34 @@ public class PackingServiceImpl implements PackingService {
     private List<OrderLine> packingLines(Long shipmentId) {
         return orderLineRepository.findByOrderShipment_Id(shipmentId).stream()
                 .filter(line -> !line.isFullyCancelled())
+                .toList();
+    }
+
+    /**
+     * The rows opened and closed together with {@code parcel} (FEATURE_2612_02 D8 · R7): {@code parcel} first, then
+     * the {@code PENDING} rows of the same invoice in other delivery bundles, by id. A parcel without an invoice stands
+     * alone.
+     */
+    private List<ShipmentParcel> combinedGroup(ShipmentParcel parcel) {
+        if (parcel.getInvoiceNumber() == null) {
+            return List.of(parcel);
+        }
+        Long shipmentId = parcel.getOrderShipment().getId();
+        List<ShipmentParcel> group = new ArrayList<>();
+        group.add(parcel);
+        parcelRepository.findByInvoiceNumberOrderByIdAsc(parcel.getInvoiceNumber()).stream()
+                .filter(other -> !other.getOrderShipment().getId().equals(shipmentId))
+                .filter(other -> other.getStatus() == ParcelStatus.PENDING)
+                .sorted(Comparator.comparing(ShipmentParcel::getId))
+                .forEach(group::add);
+        return group;
+    }
+
+    /** The remaining lines that belong to {@code row} of a combined group. */
+    private static List<RemainingLine> remainingOf(List<RemainingLine> remainingLines,
+                                                   Map<Long, ShipmentParcel> parcelByLineId, ShipmentParcel row) {
+        return remainingLines.stream()
+                .filter(line -> parcelByLineId.get(line.orderLineId()) == row)
                 .toList();
     }
 

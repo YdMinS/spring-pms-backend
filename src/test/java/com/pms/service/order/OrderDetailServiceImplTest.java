@@ -276,6 +276,33 @@ class OrderDetailServiceImplTest {
                 .itemName(itemName).orderQty(1).cancelQty(0).holdQty(0).build();
     }
 
+    @Test
+    void testParcelsCarryMarketDirectFlags() {
+        OrderShipment flagged = first.toBuilder().marketDirectDelivery(true).build();
+        OrderShipment unflagged = second.toBuilder().marketDirectDelivery(false).build();
+        ShipmentParcel real = ShipmentParcel.builder().id(910L).orderShipment(flagged).invoiceNumber("555000111222")
+                .parcelSeq(1).status(ParcelStatus.PENDING).representative(true).build();
+        ShipmentParcel placeholder = ShipmentParcel.builder().id(911L).orderShipment(unflagged)
+                .invoiceNumber("777777777777").parcelSeq(1).status(ParcelStatus.PENDING).representative(true).build();
+        given(orderLineRepository.findWithAccountAndSellerById(11L)).willReturn(Optional.of(lineA));
+        given(orderLineRepository.findByOrder_IdOrderByIdAsc(ORDER_ID)).willReturn(List.of(lineA, lineB));
+        given(orderQueryService.rows(List.of(lineA, lineB))).willReturn(rows);
+        given(orderShipmentRepository.findByOrder_IdOrderByIdAsc(ORDER_ID)).willReturn(List.of(flagged, unflagged));
+        given(parcelRepository.findWithBoxByOrderShipment_IdIn(List.of(500L, 501L)))
+                .willReturn(List.of(real, placeholder));
+
+        OrderDetailResponse detail = service.byOrderLine(11L);
+
+        OrderDetailResponse.ParcelView realView = detail.parcels().get(0);
+        assertThat(realView.orderShipmentId()).isEqualTo(500L);
+        assertThat(realView.marketDirectDelivery()).isTrue();
+        assertThat(realView.marketDirectPlaceholder()).isFalse();
+        OrderDetailResponse.ParcelView placeholderView = detail.parcels().get(1);
+        assertThat(placeholderView.orderShipmentId()).isEqualTo(501L);
+        assertThat(placeholderView.marketDirectDelivery()).isFalse();
+        assertThat(placeholderView.marketDirectPlaceholder()).isTrue();
+    }
+
     private static ShipmentParcel parcel(Long id, OrderShipment shipment, int seq, ParcelStatus status,
                                          LocalDateTime packedAt, Package box) {
         return ShipmentParcel.builder().id(id).orderShipment(shipment).invoiceNumber("INV-" + id)
