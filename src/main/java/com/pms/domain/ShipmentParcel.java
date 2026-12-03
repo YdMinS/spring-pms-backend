@@ -60,7 +60,10 @@ public class ShipmentParcel extends BaseEntity {
     @Column(name = "carrier_code", length = 50)
     private String carrierCode;
 
-    /** 마켓이 준 택배사 이름 원문(동기화 백필 경로). */
+    /**
+     * Carrier name as the marketplace sent it (order sync backfill), or the name of the carrier picked by hand
+     * (FEATURE_2612_01 R3).
+     */
     @Column(name = "carrier_name", length = 100)
     private String carrierName;
 
@@ -112,4 +115,23 @@ public class ShipmentParcel extends BaseEntity {
     @Column(name = "split_shipment", nullable = false)
     @Builder.Default
     private boolean splitShipment = false;
+
+    /**
+     * The carrier code was picked by hand on the 「금액 모름」 list or the order detail (FEATURE_2612_01 D13 · D14); only
+     * such rows and rows without a carrier can be picked again (D6). Existing rows start false.
+     */
+    @Column(name = "carrier_picked_by_hand", nullable = false)
+    @Builder.Default
+    private boolean carrierPickedByHand = false;
+
+    /**
+     * Whether a person may pick this parcel's carrier (FEATURE_2612_01 R2 — D6 · D11 · D13): not 「사용 안 함」, and the
+     * carrier is empty or was picked by hand. The one place this rule lives.
+     */
+    public boolean isCarrierPickable() {
+        if (status == ParcelStatus.UNUSED) {
+            return false;
+        }
+        return carrierCode == null || carrierCode.isBlank() || carrierPickedByHand;
+    }
 }

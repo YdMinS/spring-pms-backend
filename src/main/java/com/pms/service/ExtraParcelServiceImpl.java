@@ -49,7 +49,8 @@ public class ExtraParcelServiceImpl implements ExtraParcelService {
                 .findFirst()
                 .orElseThrow(() -> new IllegalArgumentException(NO_REPRESENTATIVE_MESSAGE));
         shipmentParcelRecorder.recordExtras(shipment, request.invoiceNumbers(),
-                representative.getCarrierCode(), representative.getCarrierName());
+                representative.getCarrierCode(), representative.getCarrierName(),
+                representative.isCarrierPickedByHand());
     }
 
     @Override

@@ -137,6 +137,11 @@ class OrderDetailServiceImplTest {
         assertThat(pendingView.boxName()).isNull();
         assertThat(pendingView.boxPackageId()).isNull();
         assertThat(pendingView.items()).isEmpty();
+
+        assertThat(packedView.carrierCode()).isNull();
+        assertThat(packedView.carrierPickable()).isTrue();
+        assertThat(unusedView.carrierPickable()).isFalse();
+        assertThat(pendingView.carrierPickable()).isTrue();
     }
 
     @Test

@@ -18,17 +18,19 @@ import java.util.Set;
 /**
  * The <b>one door</b> for creating physical-box rows from invoice numbers (FEATURE_2609_40 / PLAN D5 · D7).
  *
- * <p>There are two save paths and both go through here:
+ * <p>There are three save paths and all go through here:
  * <ul>
  *   <li>Shipment confirm — {@link InvoiceWriteBack} (the carrier result file, bulk) · the marketplaces'
  *       {@link ShipmentInvoiceAdapter}s and {@link ElevenstManualShipper} (single manual) — FEATURE_2610_23 / D21</li>
  *   <li>Order sync backfill — {@link com.pms.service.coupang.OrderUpserter}</li>
+ *   <li>Carrier picked by hand — {@link #assignCarrier} (FEATURE_2612_01 D10)</li>
  * </ul>
  *
  * <p>🔴 An existing (delivery bundle, invoice number) is never created twice and its status · carrier · packing result
- * are never overwritten. Only its representative flag moves ({@link #recordRepresentative} · {@link #syncMarketInvoices},
- * FEATURE_2611_35 D27 · D28), and only {@link #syncMarketInvoices} deletes a row — an old representative that was not
- * packed (D26).
+ * are never overwritten by these record paths — the carrier changes only through {@link #assignCarrier}
+ * (FEATURE_2612_01 D13). Only its representative flag moves ({@link #recordRepresentative} ·
+ * {@link #syncMarketInvoices}, FEATURE_2611_35 D27 · D28), and only {@link #syncMarketInvoices} deletes a row — an old
+ * representative that was not packed (D26).
  *
  * <p>🔴 {@code parcel_seq} is one more than the bundle's largest — rows can be deleted (FEATURE_2611_35 D19 · D26), so
  * the row count would repeat a number. There is still no total-count column.
@@ -56,8 +58,12 @@ public class ShipmentParcelRecorder {
     @Transactional
     public Optional<ShipmentParcel> record(OrderShipment shipment, String invoiceNumber,
                                            String carrierCode, String carrierName) {
-        // 저장값은 언제나 정규화된 송장번호다(하이픈·공백 제거) — 세 경로(단건·일괄·동기화 백필)가 여기로 모이므로
-        // 여기서 한 번 벗기면 조회(스캔)·대사가 같은 값을 본다.
+        return recordRow(shipment, invoiceNumber, carrierCode, carrierName, false);
+    }
+
+    private Optional<ShipmentParcel> recordRow(OrderShipment shipment, String invoiceNumber,
+                                               String carrierCode, String carrierName, boolean carrierPickedByHand) {
+        // Always the normalized invoice number (hyphens · spaces removed) — every save path meets here, so scan and reconciliation see one value.
         String invoice = InvoiceNumbers.normalize(invoiceNumber);
         if (shipment == null || shipment.getId() == null || invoice == null || invoice.isEmpty()) {
             return Optional.empty();
@@ -65,7 +71,7 @@ public class ShipmentParcelRecorder {
         Optional<ShipmentParcel> existing =
                 shipmentParcelRepository.findByOrderShipment_IdAndInvoiceNumber(shipment.getId(), invoice);
         if (existing.isPresent()) {
-            return existing;                     // 멱등 — 상태(PACKED 포함)를 건드리지 않는다
+            return existing;                     // Idempotent — the status (PACKED included) is not touched.
         }
 
         int seq = nextSeq(shipment.getId());
@@ -76,6 +82,7 @@ public class ShipmentParcelRecorder {
                 .carrierName(blankToNull(carrierName))
                 .parcelSeq(seq)
                 .status(ParcelStatus.PENDING)
+                .carrierPickedByHand(carrierPickedByHand)
                 .build());
         log.info("[parcel] 실물 박스 생성: shipment={} invoice={} seq={}", shipment.getId(), invoice, seq);
         return Optional.of(saved);
@@ -141,12 +148,37 @@ public class ShipmentParcelRecorder {
     @Transactional
     public void recordExtras(OrderShipment shipment, List<String> invoiceNumbers,
                              String carrierCode, String carrierName) {
+        recordExtras(shipment, invoiceNumbers, carrierCode, carrierName, false);
+    }
+
+    /**
+     * Same as the four-argument form; {@code carrierPickedByHand} copies the representative's hand-picked flag onto new
+     * rows (FEATURE_2612_01 D15).
+     */
+    @Transactional
+    public void recordExtras(OrderShipment shipment, List<String> invoiceNumbers,
+                             String carrierCode, String carrierName, boolean carrierPickedByHand) {
         if (invoiceNumbers == null) {
             return;
         }
         for (String invoiceNumber : invoiceNumbers) {
-            record(shipment, invoiceNumber, carrierCode, carrierName);
+            recordRow(shipment, invoiceNumber, carrierCode, carrierName, carrierPickedByHand);
         }
+    }
+
+    /**
+     * Writes a carrier picked by a person (FEATURE_2612_01 D10 · D13 · R3), or clears it back to 「택배사 모름」 (D17).
+     * The caller checks {@link ShipmentParcel#isCarrierPickable()} and the registered code first.
+     */
+    @Transactional
+    public ShipmentParcel assignCarrier(ShipmentParcel parcel, String carrierCode, String carrierName) {
+        String code = blankToNull(carrierCode);
+        ShipmentParcel changed = code == null
+                ? parcel.toBuilder().carrierCode(null).carrierName(null).carrierPickedByHand(false).build()
+                : parcel.toBuilder().carrierCode(code).carrierName(blankToNull(carrierName))
+                        .carrierPickedByHand(true).build();
+        log.info("[parcel] carrier picked by hand: parcel={} code={}", parcel.getId(), code);
+        return shipmentParcelRepository.save(changed);
     }
 
     /**
