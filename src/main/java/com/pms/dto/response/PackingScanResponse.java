@@ -20,6 +20,7 @@ import java.util.List;
  *                      {@code POST /packing/box-candidates} 로 다시 묻는다(D23)
  * @param unexpanded    전개 실패 라인. 하나라도 있으면 이 박스는 완료할 수 없다 — 무엇이 나가는지 모르는
  *                      채로 재고를 깎지 않는다
+ * @param combinedParcels every parcel row opened together — empty for a single row; scanned row first, then by id (FEATURE_2612_02 D8 · D16)
  */
 public record PackingScanResponse(
         ParcelView parcel,
@@ -27,7 +28,16 @@ public record PackingScanResponse(
         List<PackingRemainingItem> remaining,
         List<BoxCandidate> boxCandidates,
         List<OutboundUnexpandedView> unexpanded,
-        boolean isLastParcel) {
+        boolean isLastParcel,
+        List<CombinedParcelView> combinedParcels) {
+
+    /**
+     * One parcel row of a combined box (FEATURE_2612_02 D8 · D16).
+     *
+     * @param isLastParcel the same rule as the top-level {@code isLastParcel}, for this row's delivery bundle
+     */
+    public record CombinedParcelView(Long parcelId, String externalOrderId, String sellerName, boolean marketDirectDelivery, boolean isLastParcel) {
+    }
 
     /**
      * 스캔한 박스 자체.

@@ -38,8 +38,10 @@ import static com.pms.service.packing.PackingFixtures.SHIPMENT_ID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -248,5 +250,76 @@ class PackingScanTest {
         assertThatThrownBy(() -> service.scan("nope"))
                 .isInstanceOf(BusinessException.class)
                 .hasMessageContaining("송장번호를 찾을 수 없습니다");
+    }
+
+    // ── FEATURE_2612_02 D8 · D13 · D16: one real invoice shared by several delivery bundles ──
+
+    private static final Long OTHER_SHIPMENT_ID = 501L;
+
+    private final OrderShipment otherShipment = PackingFixtures.shipment(OTHER_SHIPMENT_ID, "ORD-2");
+
+    private ShipmentParcel otherParcel(ParcelStatus status) {
+        return PackingFixtures.parcel(OTHER_PARCEL_ID, otherShipment, status, 1).toBuilder()
+                .invoiceNumber(INVOICE).build();
+    }
+
+    private void givenBundleLines(Long shipmentId, OrderShipment bundle, Long lineId, ShipmentParcel parcel) {
+        given(orderLineRepository.findByOrderShipment_Id(shipmentId))
+                .willReturn(List.of(PackingFixtures.line(lineId, bundle)));
+        given(parcelRepository.findByOrderShipment_IdOrderByParcelSeqAsc(shipmentId)).willReturn(List.of(parcel));
+    }
+
+    private void givenRemainingAndProducts() {
+        given(stockOutService.remaining(anyCollection())).willAnswer(invocation ->
+                PackingFixtures.echo(invocation.<Collection<OrderLine>>getArgument(0), 1, 0));
+        given(productRepository.findAllById(anyCollection()))
+                .willReturn(List.of(PackingFixtures.product(PRODUCT_ID, "양말A", BARCODE)));
+    }
+
+    @Test
+    void testScanOpensEveryPendingParcelOfInvoice() {
+        ShipmentParcel base = PackingFixtures.parcel(PARCEL_ID, shipment, ParcelStatus.PENDING, 1);
+        ShipmentParcel other = otherParcel(ParcelStatus.PENDING);
+        given(parcelRepository.findByInvoiceNumberOrderByIdAsc(INVOICE)).willReturn(List.of(base, other));
+        givenBundleLines(SHIPMENT_ID, shipment, LINE_ID, base);
+        givenBundleLines(OTHER_SHIPMENT_ID, otherShipment, OTHER_LINE_ID, other);
+        givenRemainingAndProducts();
+
+        PackingScanResponse response = service.scan(INVOICE);
+
+        assertThat(response.parcel().id()).isEqualTo(PARCEL_ID);
+        assertThat(response.remaining())
+                .extracting(PackingRemainingItem::orderLineId, PackingRemainingItem::parcelId,
+                        PackingRemainingItem::externalOrderId, PackingRemainingItem::sellerName)
+                .containsExactly(tuple(LINE_ID, PARCEL_ID, "ORD-1", "셀러A"),
+                        tuple(OTHER_LINE_ID, OTHER_PARCEL_ID, "ORD-2", "셀러A"));
+        assertThat(response.combinedParcels())
+                .extracting(PackingScanResponse.CombinedParcelView::parcelId,
+                        PackingScanResponse.CombinedParcelView::isLastParcel)
+                .containsExactly(tuple(PARCEL_ID, true), tuple(OTHER_PARCEL_ID, true));
+        assertThat(response.isLastParcel()).isTrue();
+    }
+
+    @Test
+    void testScanPrefersPendingParcel() {
+        ShipmentParcel packed = PackingFixtures.parcel(PARCEL_ID, shipment, ParcelStatus.PACKED, 1);
+        ShipmentParcel other = otherParcel(ParcelStatus.PENDING);
+        given(parcelRepository.findByInvoiceNumberOrderByIdAsc(INVOICE)).willReturn(List.of(packed, other));
+        givenBundleLines(OTHER_SHIPMENT_ID, otherShipment, OTHER_LINE_ID, other);
+        givenRemainingAndProducts();
+
+        PackingScanResponse response = service.scan(INVOICE);
+
+        assertThat(response.parcel().id()).isEqualTo(OTHER_PARCEL_ID);
+        assertThat(response.combinedParcels()).isEmpty();
+    }
+
+    @Test
+    void testScanPlaceholderInvoiceRejected() {
+        assertThatThrownBy(() -> service.scan("7777-7777-7777"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("업체직송 자리표 번호입니다 — 실제 송장을 스캔하세요");
+
+        verify(parcelRepository, never()).findByInvoiceNumberOrderByIdAsc(any());
     }
 }

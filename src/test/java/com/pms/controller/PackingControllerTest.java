@@ -60,7 +60,7 @@ public class PackingControllerTest extends BaseIntegrationTest {
                 new PackingScanResponse.ParcelView(1L, "123456789012", "롯데택배", 1, 1,
                         ParcelStatus.PENDING),
                 new PackingScanResponse.OrderView("ORD-1", "셀러A", "김주문", "박수취", "COUPANG", "본계정"),
-                List.of(), List.of(), List.of(), true));
+                List.of(), List.of(), List.of(), true, List.of()));
 
         mockMvc.perform(get(SCAN_PATH).param("invoiceNumber", "123456789012")
                 .header("Authorization", "Bearer " + adminToken))

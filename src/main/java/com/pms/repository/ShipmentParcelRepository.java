@@ -34,12 +34,10 @@ public interface ShipmentParcelRepository extends JpaRepository<ShipmentParcel, 
     // ── 포장 콘솔 (FEATURE_2609_40 / 03) ──────────────────────────────────────
 
     /**
-     * 송장번호 하나로 박스를 찾는다 — 스캔의 입구(PLAN 2609_40 D9).
-     *
-     * <p>⚠️ 배송 묶음을 모르는 조회다: 작업자가 들고 있는 것은 송장 한 장뿐이라
-     * {@link #findByOrderShipment_IdAndInvoiceNumber} 를 쓸 수 없다. 유일 제약은 (배송묶음, 송장번호)라
-     * 이론적으로는 서로 다른 묶음이 같은 송장번호를 가질 수 있어 목록으로 받고 가장 오래된 것을 쓴다 —
-     * 택배사가 송장번호를 재사용하지 않는 한 언제나 1건이다.
+     * Finds the parcel rows of one invoice number — the packing scan entry (PLAN 2609_40 D9). The unique key is
+     * (delivery bundle, invoice number), so several bundles may share one invoice: a box packed for different sellers
+     * (FEATURE_2612_02 D8). The packing scan opens every PENDING row of the list together; ClaimWorkServiceImpl still
+     * takes the first row.
      */
     List<ShipmentParcel> findByInvoiceNumberOrderByIdAsc(String invoiceNumber);
 

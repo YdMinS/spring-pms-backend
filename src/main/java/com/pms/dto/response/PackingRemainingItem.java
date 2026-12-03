@@ -11,8 +11,11 @@ package com.pms.dto.response;
  *                     그 박스가 출고를 남겼으므로 <b>자동으로 빠져 있다</b>
  * @param imageUrl     물품 사진(`product.image_url`). 없으면 {@code null} — 화면이 회색 자리를 그린다.
  *                     포장 화면은 사진으로 물건을 찾는다(2609_54/D2), 이름은 보조다
+ * @param parcelId        the parcel row this line belongs to — one of combinedParcels when several bundles share the invoice (FEATURE_2612_02 D8)
+ * @param externalOrderId the order number of this line
+ * @param sellerName      the seller name of this line, {@code null} when unknown
  */
 public record PackingRemainingItem(Long orderLineId, String itemName, Long productId,
                                    String productName, String barcodeId, int remainingQty,
-                                   String imageUrl) {
+                                   String imageUrl, Long parcelId, String externalOrderId, String sellerName) {
 }
