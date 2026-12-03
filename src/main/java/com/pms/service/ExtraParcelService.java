@@ -7,7 +7,10 @@ import com.pms.dto.request.ExtraParcelRequest;
  */
 public interface ExtraParcelService {
 
-    /** Adds extra box labels to a bundle that has a representative invoice, with its carrier (D14 · D15 · R8). */
+    /**
+     * Adds extra box labels to a bundle that has a representative invoice, with its carrier and hand-picked flag
+     * (FEATURE_2611_35 D14 · D15 · R8 · FEATURE_2612_01 D15).
+     */
     void add(ExtraParcelRequest request);
 
     /** Deletes one extra box label that is not packed — never the representative (D19 · D22 · R9). */

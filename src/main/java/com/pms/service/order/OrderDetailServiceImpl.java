@@ -189,7 +189,9 @@ public class OrderDetailServiceImpl implements OrderDetailService {
                     parcel.getOrderShipment().getId(),
                     parcel.isRepresentative(),
                     parcel.getOrderShipment().isMarketDirectDelivery(),
-                    MarketDirectDelivery.isPlaceholder(parcel)));
+                    MarketDirectDelivery.isPlaceholder(parcel),
+                    parcel.getCarrierCode(),
+                    parcel.isCarrierPickable()));
         }
         return views;
     }

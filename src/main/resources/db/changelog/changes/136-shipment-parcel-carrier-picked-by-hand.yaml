@@ -1,0 +1,47 @@
+# 136-1 shipment_parcel.carrier_picked_by_hand (the carrier was picked by hand) — FEATURE_2612_01 D13 · D14.
+# 136-2 MySQL only: BOOLEAN -> BIT(1) (134-2 pattern). No data change — existing rows stay false (D14).
+databaseChangeLog:
+
+  - changeSet:
+      id: 136-1-shipment-parcel-carrier-picked-by-hand
+      author: oclyx
+      comment: "FEATURE_2612_01 D13 · D14: shipment_parcel.carrier_picked_by_hand (BOOLEAN NOT NULL default false)."
+      changes:
+        - addColumn:
+            tableName: shipment_parcel
+            columns:
+              - column:
+                  name: carrier_picked_by_hand
+                  type: BOOLEAN
+                  defaultValueBoolean: false
+                  constraints:
+                    nullable: false
+      rollback:
+        - dropColumn: { tableName: shipment_parcel, columnName: carrier_picked_by_hand }
+
+  # MySQL only: abstract BOOLEAN -> TINYINT, but Hibernate expects BIT(1). Re-type + re-declare NOT NULL/DEFAULT
+  # (MySQL MODIFY drops them). Mirrors 134-2. H2 untouched.
+  - changeSet:
+      id: 136-2-shipment-parcel-carrier-picked-by-hand-mysql-bit
+      author: oclyx
+      dbms: mysql
+      comment: "shipment_parcel.carrier_picked_by_hand TINYINT -> BIT(1) to satisfy Hibernate schema validation."
+      changes:
+        - modifyDataType:
+            tableName: shipment_parcel
+            columnName: carrier_picked_by_hand
+            newDataType: BIT(1)
+        - addNotNullConstraint:
+            tableName: shipment_parcel
+            columnName: carrier_picked_by_hand
+            columnDataType: BIT(1)
+            defaultNullValue: false
+        - addDefaultValue:
+            tableName: shipment_parcel
+            columnName: carrier_picked_by_hand
+            defaultValueBoolean: false
+      rollback:
+        - modifyDataType:
+            tableName: shipment_parcel
+            columnName: carrier_picked_by_hand
+            newDataType: BOOLEAN
