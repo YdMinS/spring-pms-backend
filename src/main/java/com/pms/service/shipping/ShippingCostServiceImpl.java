@@ -41,7 +41,7 @@ import java.util.TreeMap;
  *   <li>packed → counted; its rate on that day × (1 + VAT) via {@link CarrierRate#chargeWithVat} is added, or it is
  *       counted as unknown amount when no rate is found (D7)</li>
  *   <li>pending → counted as unpacked (D25)</li>
- *   <li>a packed row closed together with a cheaper-id row of the same box (not the {@link CombinedParcels#costCarrier}) is skipped entirely (FEATURE_2612_02 D9)</li>
+ *   <li>a packed row closed together with other rows of the same box (same invoice number and packedAt) that is not the box's {@link CombinedParcels#costCarrier} is skipped entirely (FEATURE_2612_02 D9)</li>
  * </ul>
  *
  * <p>❌ Rate lookup lives in {@link DeliveryChargeBook} and rounding in {@link CarrierRate#chargeWithVat} only — do
