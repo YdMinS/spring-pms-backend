@@ -13,9 +13,12 @@ import com.pms.domain.ShipmentParcel;
 import com.pms.dto.response.ShippingCostByChannelResponse;
 import com.pms.dto.response.ShippingCostCounts;
 import com.pms.dto.response.ShippingCostDateRow;
+import com.pms.dto.response.ShippingCostUnknownRow;
 import com.pms.repository.CarrierRateRepository;
 import com.pms.repository.PlatformCarrierCodeRepository;
 import com.pms.repository.ShipmentParcelRepository;
+import com.pms.service.CarrierCodeService;
+import com.pms.service.CarrierOption;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -32,6 +35,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
@@ -44,6 +48,7 @@ class ShippingCostServiceImplTest {
     @Mock private ShipmentParcelRepository shipmentParcelRepository;
     @Mock private CarrierRateRepository carrierRateRepository;
     @Mock private PlatformCarrierCodeRepository platformCarrierCodeRepository;
+    @Mock private CarrierCodeService carrierCodeService;
 
     private ShippingCostServiceImpl service;
 
@@ -58,7 +63,7 @@ class ShippingCostServiceImplTest {
     @BeforeEach
     void setUp() {
         service = new ShippingCostServiceImpl(shipmentParcelRepository, carrierRateRepository,
-                platformCarrierCodeRepository, new BigDecimal("0.1"));
+                platformCarrierCodeRepository, carrierCodeService, new BigDecimal("0.1"));
     }
 
     private void givenCommon() {
@@ -187,6 +192,126 @@ class ShippingCostServiceImplTest {
         assertCounts(response.total(), 1, "3300", 0, 0);
     }
 
+    // ── 「금액 모름」 list (FEATURE_2612_01 / 02 §6-2) ─────────────────────────────
+
+    private void givenUnknownBook() {
+        given(platformCarrierCodeRepository.findAllWithCarrier()).willReturn(List.of(
+                PlatformCarrierCode.builder().id(1L).carrier(carrier).platform(Platform.COUPANG)
+                        .deliveryCompanyCode("CJGLS").build()));
+        given(carrierRateRepository.findAllWithCarrier()).willReturn(List.of(
+                rate(1L, LocalDate.of(2026, 10, 1), "3000")));
+    }
+
+    private void givenUnknown() {
+        givenUnknownBook();
+        given(shipmentParcelRepository.findForShippingCost(any(), any(), any(), any())).willReturn(List.of(
+                unknown(1L, account11, LocalDateTime.of(2026, 11, 2, 10, 0), "CJGLS", false),
+                unknown(3L, account11, LocalDateTime.of(2026, 11, 2, 1, 0), null, false),
+                unknown(5L, account11, LocalDateTime.of(2026, 11, 5, 1, 0), "HANJIN", false),
+                unknown(6L, account11, LocalDateTime.of(2026, 9, 20, 1, 0), "CJGLS", false),
+                unknown(7L, account21, LocalDateTime.of(2026, 11, 6, 1, 0), "CJGLS", true),
+                pending(4L, account21, LocalDateTime.of(2026, 11, 4, 1, 0))));
+        given(carrierCodeService.findOptions(Platform.COUPANG)).willReturn(List.of(
+                new CarrierOption("CJGLS", "CJ대한통운", true),
+                new CarrierOption("HANJIN", "한진택배", false)));
+        given(carrierCodeService.findOptions(Platform.ELEVENST)).willReturn(List.of());
+    }
+
+    @Test
+    void testUnknownAmountsListsReasonsInPackedDateOrder() {
+        givenUnknown();
+
+        List<ShippingCostUnknownRow> rows =
+                service.unknownAmounts(LocalDate.of(2026, 9, 1), LocalDate.of(2026, 11, 30), null, null);
+
+        assertThat(rows).extracting(ShippingCostUnknownRow::parcelId).containsExactly(6L, 3L, 5L, 7L);
+
+        ShippingCostUnknownRow u6 = rows.get(0);
+        assertThat(u6.packedDate()).isEqualTo("2026-09-20");
+        assertThat(u6.reason()).isEqualTo("NO_RATE_ON_DAY");
+        assertThat(u6.reasonText()).isEqualTo("그 날짜 단가 없음 — 택배비 설정에서 2026-09-20 이전 단가를 넣으세요");
+        assertThat(u6.carrierName()).isEqualTo("CJ대한통운");
+        assertThat(u6.carrierPickable()).isFalse();
+        assertThat(u6.sellerName()).isEqualTo("A상사");
+        assertThat(u6.platform()).isEqualTo("COUPANG");
+        assertThat(u6.accountAlias()).isEqualTo("본계정");
+        assertThat(u6.externalOrderId()).isEqualTo("ORD-6");
+        assertThat(u6.invoiceNumber()).isEqualTo("INV-6");
+
+        ShippingCostUnknownRow u3 = rows.get(1);
+        assertThat(u3.packedDate()).isEqualTo("2026-11-02");
+        assertThat(u3.reason()).isEqualTo("CARRIER_UNKNOWN");
+        assertThat(u3.reasonText()).isEqualTo("택배사 모름");
+        assertThat(u3.carrierName()).isNull();
+        assertThat(u3.carrierPickable()).isTrue();
+
+        ShippingCostUnknownRow u5 = rows.get(2);
+        assertThat(u5.packedDate()).isEqualTo("2026-11-05");
+        assertThat(u5.reason()).isEqualTo("CARRIER_NOT_REGISTERED");
+        assertThat(u5.reasonText()).isEqualTo("등록 안 된 택배사 — 한진택배 · 택배사 관리에 등록하세요");
+        assertThat(u5.carrierName()).isEqualTo("한진택배");
+        assertThat(u5.carrierPickable()).isFalse();
+
+        ShippingCostUnknownRow u7 = rows.get(3);
+        assertThat(u7.packedDate()).isEqualTo("2026-11-06");
+        assertThat(u7.reason()).isEqualTo("CARRIER_NOT_REGISTERED");
+        assertThat(u7.reasonText()).isEqualTo("등록 안 된 택배사 — CJGLS · 택배사 관리에 등록하세요");
+        assertThat(u7.carrierName()).isNull();
+        assertThat(u7.carrierPickable()).isTrue();
+        assertThat(u7.sellerName()).isEqualTo("B상사");
+        assertThat(u7.platform()).isEqualTo("ELEVENST");
+        assertThat(u7.accountAlias()).isNull();
+
+        verify(carrierCodeService, times(1)).findOptions(Platform.COUPANG);
+        verify(carrierCodeService, times(1)).findOptions(Platform.ELEVENST);
+    }
+
+    @Test
+    void testUnknownAmountsMatchUnknownCount() {
+        givenUnknown();
+
+        List<ShippingCostUnknownRow> rows =
+                service.unknownAmounts(LocalDate.of(2026, 9, 1), LocalDate.of(2026, 11, 30), null, null);
+        ShippingCostByChannelResponse response =
+                service.byChannel(LocalDate.of(2026, 9, 1), LocalDate.of(2026, 11, 30));
+
+        assertThat(rows).hasSize(4);
+        assertThat(response.total().unknownAmountCount()).isEqualTo(4);
+    }
+
+    @Test
+    void testUnknownAmountsSkipRowsClosedTogetherLikeTheCount() {
+        // R15: two rows closed together for one box — only the cost carrier (id 8) is listed and counted.
+        givenUnknownBook();
+        LocalDateTime packedAt = LocalDateTime.of(2026, 11, 7, 1, 0);
+        given(shipmentParcelRepository.findForShippingCost(any(), any(), any(), any())).willReturn(List.of(
+                unknown(8L, account11, packedAt, null, false).toBuilder().invoiceNumber("555000111222").build(),
+                unknown(9L, account11, packedAt, null, false).toBuilder().invoiceNumber("555000111222").build()));
+
+        List<ShippingCostUnknownRow> rows =
+                service.unknownAmounts(LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 30), null, null);
+        ShippingCostByChannelResponse response =
+                service.byChannel(LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 30));
+
+        assertThat(rows).extracting(ShippingCostUnknownRow::parcelId).containsExactly(8L);
+        assertThat(rows.get(0).reason()).isEqualTo("CARRIER_UNKNOWN");
+        assertThat(response.total().unknownAmountCount()).isEqualTo(1);
+        verifyNoInteractions(carrierCodeService);
+    }
+
+    @Test
+    void testUnknownAmountsFiltersSellerAndAccount() {
+        givenUnknown();
+
+        List<ShippingCostUnknownRow> bySeller =
+                service.unknownAmounts(LocalDate.of(2026, 9, 1), LocalDate.of(2026, 11, 30), 2L, null);
+        List<ShippingCostUnknownRow> byAccount =
+                service.unknownAmounts(LocalDate.of(2026, 9, 1), LocalDate.of(2026, 11, 30), null, 11L);
+
+        assertThat(bySeller).extracting(ShippingCostUnknownRow::parcelId).containsExactly(7L);
+        assertThat(byAccount).extracting(ShippingCostUnknownRow::parcelId).containsExactly(6L, 3L, 5L);
+    }
+
     // ── fixtures ────────────────────────────────────────────────────────────
 
     private CarrierRate rate(Long id, LocalDate effectiveDate, String cost) {
@@ -203,6 +328,15 @@ class ShippingCostServiceImplTest {
                                          String carrierCode) {
         return ShipmentParcel.builder().id(id).orderShipment(shipment(account)).status(ParcelStatus.PACKED)
                 .packedAt(packedAt).carrierCode(carrierCode).build();
+    }
+
+    private static ShipmentParcel unknown(Long id, MarketplaceAccount account, LocalDateTime packedAt,
+                                          String carrierCode, boolean pickedByHand) {
+        Order order = Order.builder().marketplaceAccount(account).platform(account.getPlatform())
+                .externalOrderId("ORD-" + id).build();
+        return ShipmentParcel.builder().id(id).orderShipment(OrderShipment.builder().order(order).build())
+                .status(ParcelStatus.PACKED).packedAt(packedAt).invoiceNumber("INV-" + id).carrierCode(carrierCode)
+                .carrierPickedByHand(pickedByHand).build();
     }
 
     private static ShipmentParcel pending(Long id, MarketplaceAccount account, LocalDateTime createdAt) {
