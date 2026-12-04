@@ -20,6 +20,7 @@ import com.pms.repository.PurchaseRecordRepository;
 import com.pms.repository.SellerRepository;
 import com.pms.repository.StockMovementRepository;
 import com.pms.service.PurchaseSettingService;
+import com.pms.service.masterstock.MasterUnitStockAdjuster;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -71,6 +72,7 @@ class StockLedgerServiceImplTest {
     @Mock private PurchaseSettingService purchaseSettingService;
     @Mock private LotLedgerService lotLedgerService;
     @Mock private LotShareUsageRepository lotShareUsageRepository;
+    @Mock private MasterUnitStockAdjuster masterUnitStockAdjuster;
 
     @InjectMocks private StockLedgerServiceImpl service;
 
@@ -459,6 +461,53 @@ class StockLedgerServiceImplTest {
         assertThat(saved.getSeller().getId()).isEqualTo(42L);
         assertThat(saved.getOrderClaim().getId()).isEqualTo(21L);
         assertThat(saved.getReason()).isEqualTo(StockReason.EXCHANGE_SHIP);
+    }
+
+    /** FEATURE_2612_03 / D40: a return intake reports its product and quantity to the unit stock adjuster. */
+    @Test
+    void testReturnInReportsClaimStock() {
+        stubSaveWithoutSeller();
+        OrderLine line7 = claimLine();
+        given(orderClaimRepository.findById(21L)).willReturn(Optional.of(OrderClaim.builder().id(21L)
+                .claimType(ClaimType.RETURN).quantity(3).orderLine(line7).build()));
+
+        service.record(new StockMovementRequest(PRODUCT_ID, null, StockMovementType.RETURN_IN, 3,
+                null, null, null, 21L, null, MOVED_ON));
+
+        verify(masterUnitStockAdjuster).onClaimStockRecorded(line7, PRODUCT_ID, 3);
+    }
+
+    /** FEATURE_2612_03 / D42: an exchange shipment reports a negative quantity. */
+    @Test
+    void testExchangeShipReportsNegativeQuantity() {
+        stubSaveWithoutSeller();
+        OrderLine line7 = claimLine();
+        given(orderClaimRepository.findById(21L)).willReturn(Optional.of(OrderClaim.builder().id(21L)
+                .claimType(ClaimType.EXCHANGE).quantity(2).orderLine(line7).build()));
+
+        service.record(new StockMovementRequest(PRODUCT_ID, SELLER_ID, StockMovementType.DISPOSAL, 2,
+                StockReason.EXCHANGE_SHIP, null, null, 21L, null, MOVED_ON));
+
+        verify(masterUnitStockAdjuster).onClaimStockRecorded(line7, PRODUCT_ID, -2);
+    }
+
+    /** FEATURE_2612_03 / R12: intakes do not touch the unit stock. */
+    @Test
+    void testStockInDoesNotReport() {
+        stubSave();
+        given(purchaseRecordRepository.findById(11L))
+                .willReturn(Optional.of(purchaseRecord(11L, SELLER, new BigDecimal("4000"))));
+
+        service.record(stockIn(StockReason.PURCHASE, 3, null, 11L));
+
+        verify(masterUnitStockAdjuster, never()).onClaimStockRecorded(any(), any(), anyInt());
+    }
+
+    private static OrderLine claimLine() {
+        Seller orderSeller = Seller.builder().id(42L).sellerName("셀러C").build();
+        MarketplaceAccount account = MarketplaceAccount.builder().id(1L).seller(orderSeller).build();
+        return OrderLine.builder().id(7L)
+                .order(Order.builder().id(70L).marketplaceAccount(account).build()).build();
     }
 
     /** FEATURE_2611_34 D40: every other disposal reason still may not reference a claim. */

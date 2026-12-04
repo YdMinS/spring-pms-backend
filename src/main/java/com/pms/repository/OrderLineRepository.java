@@ -457,4 +457,19 @@ public interface OrderLineRepository extends JpaRepository<OrderLine, Long> {
             + "order by l.order.orderedAt desc, l.order.id desc, l.id asc")
     List<OrderLine> findShippedSince(@Param("statuses") Collection<OrderStatus> statuses,
                                      @Param("from") LocalDateTime from);
+
+    /**
+     * Unshipped lines whose listing option leads to this master and this product; full cancels are filtered in Java by
+     * MasterShortageReader.isShipped (FEATURE_2612_03 / D57 · R19).
+     */
+    @EntityGraph(attributePaths = "order")
+    @Query("select distinct l from OrderLine l join l.productListingOption plo join plo.masterProductOption mo join MasterProductOptionItem i on i.option = mo where (l.status is null or l.status in :statuses) and mo.masterProduct.id = :masterId and i.product.id = :productId")
+    List<OrderLine> findUnshippedForMasterProduct(@Param("statuses") Collection<OrderStatus> statuses,
+                                                  @Param("masterId") Long masterId,
+                                                  @Param("productId") Long productId);
+
+    /** Lines without a listing option link — only the expander can find their master (FEATURE_2612_03 / D57 · R19). */
+    @EntityGraph(attributePaths = "order")
+    @Query("select l from OrderLine l where l.productListingOption is null and (l.status is null or l.status in :statuses)")
+    List<OrderLine> findUnshippedUnlinkedWithOrder(@Param("statuses") Collection<OrderStatus> statuses);
 }

@@ -17,6 +17,7 @@ import com.pms.repository.ProductListingOptionRepository;
 import com.pms.service.CarrierCodeService;
 import com.pms.service.ShipmentParcelRecorder;
 import com.pms.service.coupang.OrderUpserter.UpsertCount;
+import com.pms.service.masterstock.MasterUnitStockAdjuster;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -53,6 +54,7 @@ class ElevenstOrderUpserterTest {
     @Mock private ProductListingOptionRepository productListingOptionRepository;
     @Mock private ShipmentParcelRecorder shipmentParcelRecorder;
     @Mock private CarrierCodeService carrierCodeService;
+    @Mock private MasterUnitStockAdjuster masterUnitStockAdjuster;
     @InjectMocks private ElevenstOrderUpserter upserter;
 
     private final MarketplaceAccount account = MarketplaceAccountFixture.elevenstStubBuilder("KEY").id(5L).build();
@@ -134,6 +136,18 @@ class ElevenstOrderUpserterTest {
         assertThat(mirror.getValue().getPrdStckNo()).isEqualTo("STK-1");
         assertThat(mirror.getValue().getRaw()).contains("<ordNo>20261015000001</ordNo>", "<sellerStockCd>70</sellerStockCd>")
                 .doesNotContain("rcvrBaseAddr", "rcvrPrtblNo", "ordDlvReqCont", "memID", "ordNm", "rcvrNm");
+    }
+
+    @Test
+    void testNewRowReportsCreatedLine() {
+        given(orderRepository.findByMarketplaceAccount_IdAndExternalOrderId(any(), any())).willReturn(Optional.empty());
+        given(orderShipmentRepository.findByOrder_IdAndExternalShipmentId(any(), any())).willReturn(Optional.empty());
+        given(elevenstOrderLineRepository.findByMarketplaceAccount_IdAndOrdNoAndOrdPrdSeq(any(), any(), any()))
+                .willReturn(Optional.empty());
+
+        upserter.upsertRows(account, ElevenstOrderList.PAID, List.of(paidRow()));
+
+        verify(masterUnitStockAdjuster, times(1)).onLineCreated(any());
     }
 
     @Test

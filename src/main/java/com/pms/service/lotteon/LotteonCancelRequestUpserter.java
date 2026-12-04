@@ -5,9 +5,11 @@ import com.pms.domain.LotteonCancelRequest;
 import com.pms.domain.LotteonOrderLine;
 import com.pms.domain.MarketplaceAccount;
 import com.pms.domain.OrderLine;
+import com.pms.domain.OrderStatus;
 import com.pms.repository.LotteonCancelRequestRepository;
 import com.pms.repository.LotteonOrderLineRepository;
 import com.pms.repository.OrderLineRepository;
+import com.pms.service.masterstock.MasterUnitStockAdjuster;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -45,6 +47,7 @@ public class LotteonCancelRequestUpserter {
     private final LotteonCancelRequestRepository cancelRequestRepository;
     private final LotteonOrderLineRepository lotteonOrderLineRepository;
     private final OrderLineRepository orderLineRepository;
+    private final MasterUnitStockAdjuster masterUnitStockAdjuster;
 
     /** @return number of order lines whose cancel quantity changed */
     @Transactional
@@ -143,7 +146,10 @@ public class LotteonCancelRequestUpserter {
         if (line.getCancelQty() != null && line.getCancelQty() == cancel) {
             return false;
         }
+        OrderStatus statusBefore = line.getStatus();
+        int cancelBefore = line.getCancelQty() == null ? 0 : line.getCancelQty();
         orderLineRepository.save(line.toBuilder().cancelQty(cancel).build());
+        masterUnitStockAdjuster.onCancelQtyChanged(line.getId(), statusBefore, cancelBefore, cancel);
         return true;
     }
 

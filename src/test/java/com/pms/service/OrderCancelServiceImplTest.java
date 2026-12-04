@@ -24,6 +24,7 @@ import com.pms.service.coupang.CoupangApiClient;
 import com.pms.service.coupang.CoupangOrderStatus;
 import com.pms.service.elevenst.ElevenstRejectedException;
 import com.pms.service.elevenst.ElevenstSellerActions;
+import com.pms.service.masterstock.MasterUnitStockAdjuster;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -77,6 +78,8 @@ class OrderCancelServiceImplTest {
     private ElevenstSellerActions elevenstSellerActions;
     @Mock
     private ElevenstOrderLineRepository elevenstOrderLineRepository;
+    @Mock
+    private MasterUnitStockAdjuster masterUnitStockAdjuster;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
     private OrderCancelServiceImpl service;
@@ -86,7 +89,8 @@ class OrderCancelServiceImplTest {
         // FEATURE_2610_23 / D21: the real adapters over the same mocks.
         service = new OrderCancelServiceImpl(orderLineRepository, List.of(
                 new CoupangOrderCancelAdapter(coupangApiClient, coupangProperties, orderLineRepository,
-                        coupangOrderLineRepository, orderCancelActionRepository, objectMapper),
+                        coupangOrderLineRepository, orderCancelActionRepository, objectMapper,
+                        masterUnitStockAdjuster),
                 new ElevenstOrderCancelAdapter(elevenstSellerActions, elevenstOrderLineRepository,
                         orderCancelActionRepository)));
     }
@@ -305,6 +309,18 @@ class OrderCancelServiceImplTest {
         // 결과 상태도 중립 값이다(2609_26 D4) — 원문(INSTRUCT)이 아니다.
         assertThat(cancelledSecond.resultStatus()).isEqualTo("PREPARING");
         assertThat(result.succeededQty()).isEqualTo(3);
+    }
+
+    @Test
+    void testConfirmedCancelReportsCancelChange() {
+        MarketplaceAccount account = account(1L, Platform.COUPANG, "A001", "wing-user");
+        givenLines(line(7L, account, "700001", "300001", "5001", OrderStatus.PAID, 2, 0, 0));
+        given(coupangProperties.getOrderCancelPath()).willReturn(CANCEL_PATH);
+        given(coupangApiClient.post(anyString(), anyString(), any())).willReturn(success("CANCEL", "5001"));
+
+        service.cancel(request(OrderCancelReason.OUT_OF_STOCK, line(7L, 1)));
+
+        verify(masterUnitStockAdjuster).onCancelQtyChanged(7L, OrderStatus.PAID, 0, 1);
     }
 
     @Test

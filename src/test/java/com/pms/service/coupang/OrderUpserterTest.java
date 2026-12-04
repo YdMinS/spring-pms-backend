@@ -19,10 +19,12 @@ import com.pms.repository.ProductListingOptionRepository;
 import com.pms.service.CarrierCodeService;
 import com.pms.service.ShipmentParcelRecorder;
 import com.pms.service.coupang.OrderUpserter.UpsertCount;
+import com.pms.service.masterstock.MasterUnitStockAdjuster;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -36,6 +38,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -69,6 +72,8 @@ class OrderUpserterTest {
     private CarrierCodeService carrierCodeService;
     @Mock
     private ShipmentParcelRecorder shipmentParcelRecorder;
+    @Mock
+    private MasterUnitStockAdjuster masterUnitStockAdjuster;
 
     @InjectMocks
     private OrderUpserter upserter;
@@ -404,6 +409,43 @@ class OrderUpserterTest {
 
         assertThat(count.cancelledLines()).isZero();
         verify(orderLineRepository, never()).save(any(OrderLine.class));
+    }
+
+    // ── unit stock (FEATURE_2612_03 / R12) ─────────────────────────────────
+
+    @Test
+    void testNewLineReportsCreatedLine() {
+        givenNothingExists();
+
+        upserter.upsertBox(account, box(oneLineBox()));
+
+        ArgumentCaptor<OrderLine> saved = ArgumentCaptor.forClass(OrderLine.class);
+        verify(orderLineRepository).save(saved.capture());
+        InOrder order = inOrder(coupangOrderLineRepository, masterUnitStockAdjuster);
+        order.verify(coupangOrderLineRepository).save(any(CoupangOrderLine.class));
+        order.verify(masterUnitStockAdjuster).onLineCreated(saved.getValue());
+    }
+
+    @Test
+    void testExistingLineReportsCancelChange() {
+        givenLineExists(lineOf(7L, OrderStatus.PAID, 3, 0));
+
+        upserter.upsertBox(account, box("""
+            {"orderId":"%s","shipmentBoxId":"%s","status":"ACCEPT",
+             "orderItems":[{"vendorItemId":"%s","vendorItemName":"양말A","shippingCount":3,"cancelCount":1}]}
+            """.formatted(ORDER_ID, BOX_ID, ITEM_ID)));
+
+        verify(masterUnitStockAdjuster).onCancelQtyChanged(7L, OrderStatus.PAID, 0, 1);
+    }
+
+    @Test
+    void testMarkCancelledReportsFullCancel() {
+        given(orderLineRepository.findByExternalOrderId(ORDER_ID))
+                .willReturn(List.of(lineOf(7L, OrderStatus.PAID, 2, 0)));
+
+        upserter.markCancelledIfNotShipped(account, ORDER_ID);
+
+        verify(masterUnitStockAdjuster).onCancelQtyChanged(7L, OrderStatus.PAID, 0, 2);
     }
 
     private OrderLine lineOf(Long id, OrderStatus status, int orderQty, int cancelQty) {
