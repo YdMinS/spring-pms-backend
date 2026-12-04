@@ -272,3 +272,5 @@ databaseChangeLog:
       file: db/changelog/changes/135-order-shipment-market-direct-delivery.yaml
   - include:
       file: db/changelog/changes/136-shipment-parcel-carrier-picked-by-hand.yaml
+  - include:
+      file: db/changelog/changes/137-master-stock-mode.yaml

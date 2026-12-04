@@ -68,6 +68,7 @@ class LotteonListingImportTest {
     @Mock private ListingAssetService listingAssetService;
     @Mock private ListingMarketSyncService listingMarketSyncService;
     @Mock private ListingMarketValueService listingMarketValueService;
+    @Mock private com.pms.service.masterstock.MasterStockRecalculator masterStockRecalculator;
     @Mock private ListingChannel channel;
     @InjectMocks private CoupangListingImportServiceImpl service;
 

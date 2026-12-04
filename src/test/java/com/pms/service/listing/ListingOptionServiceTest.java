@@ -342,6 +342,46 @@ class ListingOptionServiceTest {
         assertThat(response.getOptions().get(0).getMaxStock()).isEqualTo(50);   // effective value while inherited
     }
 
+    /** FEATURE_2612_03 / R9: listing 5 of an ACTUAL master, channel option 50 linked to master option 100 (stock 4). */
+    private ProductListingOption givenActualMasterListing() {
+        MasterProduct master = MasterProduct.builder().id(1L).name("마스터")
+                .stockMode(com.pms.domain.MasterStockMode.ACTUAL).build();
+        given(masterProductOptionRepository.findByMasterProductId(1L))
+                .willReturn(List.of(MasterProductOption.builder().id(100L).name("opt").stockQuantity(4).build()));
+        ProductListing listing = ProductListing.builder().id(5L).platform(Platform.COUPANG).name("셀")
+                .status(ListingStatus.DRAFT).masterProduct(master).build();
+        given(productListingRepository.findScopedById(5L)).willReturn(Optional.of(listing));
+        ProductListingOption option = ProductListingOption.builder().id(50L).optionName("opt")
+                .masterProductOption(MasterProductOption.builder().id(100L).build())
+                .sellingPrice(new BigDecimal("6000")).active(true)
+                .approvalStatus(OptionApprovalStatus.NOT_APPROVED).build();
+        given(productListingOptionRepository.findByProductListingId(5L)).willReturn(List.of(option));
+        return option;
+    }
+
+    @Test
+    void testSetOptionStocksRejectsNumberForActualMaster() {
+        givenActualMasterListing();
+
+        assertThatThrownBy(() -> service.setOptionStocks(5L, List.of(new OptionStock(50L, 3))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("실제 재고 모드 마스터는 판매채널 재고 숫자를 넣을 수 없습니다(품절 · 품절 해제만)");
+        verify(productListingOptionRepository, never()).saveAll(any());
+    }
+
+    @Test
+    void testSetOptionStocksAcceptsZeroForActualMaster() {
+        givenActualMasterListing();
+
+        service.setOptionStocks(5L, List.of(new OptionStock(50L, 0)));
+
+        ArgumentCaptor<List<ProductListingOption>> saved = ArgumentCaptor.forClass(List.class);
+        verify(productListingOptionRepository).saveAll(saved.capture());
+        assertThat(saved.getValue()).hasSize(1);
+        assertThat(saved.getValue().get(0).getId()).isEqualTo(50L);
+        assertThat(saved.getValue().get(0).getStockQuantity()).isZero();
+    }
+
     // (i) D5: above the master's stock → 400, and nothing is saved (validation precedes saveAll).
     @Test
     void setOptionStocks_aboveMasterStock_throwsAndDoesNotSave() {
