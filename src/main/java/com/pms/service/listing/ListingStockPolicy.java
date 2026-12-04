@@ -7,7 +7,7 @@ import com.pms.domain.ProductListingOption;
  * Stock-quantity resolution for options (FEATURE_2608_06 / 102). The single place that knows the rule
  * {@code channel ?? master ?? 9999}. {@link #resolve} callers: the payload builders of the four listing adapters
  * (Coupang, 11st, ESM, LotteON) and the stock push after a save (ChannelStockPushServiceImpl, plus
- * MasterProductServiceImpl.marketStocks, which picks the options to send — FEATURE_2611_19). {@link #ceiling}
+ * MasterChannelStocks.marketStocks / allMarketStocks, which pick the options to send — FEATURE_2611_19). {@link #ceiling}
  * callers: the per-channel stock write (ceiling validation), the master-save clamp, and the matrix/option
  * responses (maxStock).
  *

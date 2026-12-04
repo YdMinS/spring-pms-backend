@@ -4,10 +4,12 @@ import com.pms.domain.ElevenstCancelRequest;
 import com.pms.domain.ElevenstOrderLine;
 import com.pms.domain.MarketplaceAccount;
 import com.pms.domain.OrderLine;
+import com.pms.domain.OrderStatus;
 import com.pms.fixture.MarketplaceAccountFixture;
 import com.pms.repository.ElevenstCancelRequestRepository;
 import com.pms.repository.ElevenstOrderLineRepository;
 import com.pms.repository.OrderLineRepository;
+import com.pms.service.masterstock.MasterUnitStockAdjuster;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -34,6 +36,7 @@ class ElevenstCancelRequestUpserterTest {
     @Mock private ElevenstCancelRequestRepository cancelRequestRepository;
     @Mock private ElevenstOrderLineRepository elevenstOrderLineRepository;
     @Mock private OrderLineRepository orderLineRepository;
+    @Mock private MasterUnitStockAdjuster masterUnitStockAdjuster;
     @InjectMocks private ElevenstCancelRequestUpserter upserter;
 
     private final MarketplaceAccount account = MarketplaceAccountFixture.elevenstStubBuilder("KEY").id(5L).build();
@@ -102,5 +105,23 @@ class ElevenstCancelRequestUpserterTest {
         verify(orderLineRepository).save(saved.capture());
         assertThat(saved.getValue().getCancelQty()).isEqualTo(2);
         assertThat(saved.getValue().getHoldQty()).isZero();
+    }
+
+    @Test
+    void testResumReportsCancelChange() {
+        OrderLine line7 = OrderLine.builder().id(7L).status(OrderStatus.PAID).orderQty(2).cancelQty(0).holdQty(0)
+                .build();
+        given(elevenstOrderLineRepository.findByMarketplaceAccount_IdAndOrdNoAndOrdPrdSeq(5L, "O7", "1"))
+                .willReturn(Optional.of(ElevenstOrderLine.builder().id(17L).orderLine(line7).build()));
+        given(cancelRequestRepository.findByMarketplaceAccount_IdAndOrdPrdCnSeq(5L, "88")).willReturn(Optional.empty());
+        given(cancelRequestRepository.findByMarketplaceAccount_IdAndOrdNoAndOrdPrdSeq(5L, "O7", "1"))
+                .willReturn(List.of(ElevenstCancelRequest.builder().id(88L).marketplaceAccount(account).orderLine(line7)
+                        .ordNo("O7").ordPrdSeq("1").ordPrdCnSeq("88").quantity(1)
+                        .platformStatus(ElevenstCancelRequest.STATUS_COMPLETED).build()));
+
+        upserter.upsertRows(account, List.of(Map.of("ordPrdCnSeq", "88", "ordNo", "O7", "ordPrdSeq", "1",
+                "ordCnQty", "1", "cnTrtEndDt", "2026-10-15 11:00:00")), ElevenstCancelRequest.STATUS_COMPLETED);
+
+        verify(masterUnitStockAdjuster).onCancelQtyChanged(7L, OrderStatus.PAID, 0, 1);
     }
 }

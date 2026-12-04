@@ -13,5 +13,6 @@ package com.pms.domain;
 public enum AlertType {
     ORDER,
     CLAIM,
-    INQUIRY
+    INQUIRY,
+    STOCK_SHORTAGE
 }

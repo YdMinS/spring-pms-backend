@@ -9,6 +9,7 @@ import com.pms.domain.MarketplaceAccount;
 import com.pms.domain.OrderClaim;
 import com.pms.domain.CoupangOrderLine;
 import com.pms.domain.OrderLine;
+import com.pms.domain.OrderStatus;
 import com.pms.repository.OrderClaimRepository;
 import com.pms.repository.CoupangOrderLineRepository;
 import com.pms.repository.OrderLineRepository;
@@ -16,6 +17,7 @@ import com.pms.service.claim.ClaimStaleSweeper;
 import com.pms.service.claim.ClaimTrackingSlicer;
 import com.pms.service.claim.ClaimUpserter;
 import com.pms.service.claim.CoupangReturnClaimParser;
+import com.pms.service.masterstock.MasterUnitStockAdjuster;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -78,6 +80,7 @@ public class CoupangReturnSyncServiceImpl implements CoupangReturnSyncService {
     private final OrderClaimRepository orderClaimRepository;
     private final ClaimStaleSweeper claimStaleSweeper;
     private final ClaimTrackingSlicer claimTrackingSlicer;
+    private final MasterUnitStockAdjuster masterUnitStockAdjuster;
 
     @Override
     public CancelSyncResult syncCancels(MarketplaceAccount account) {
@@ -382,7 +385,10 @@ public class CoupangReturnSyncServiceImpl implements CoupangReturnSyncService {
             return false;
         }
 
+        OrderStatus statusBefore = existing.getStatus();
+        int cancelBefore = existing.getCancelQty() == null ? 0 : existing.getCancelQty();
         orderLineRepository.save(existing.toBuilder().cancelQty(newCancel).build());
+        masterUnitStockAdjuster.onCancelQtyChanged(existing.getId(), statusBefore, cancelBefore, newCancel);
         return true;
     }
 

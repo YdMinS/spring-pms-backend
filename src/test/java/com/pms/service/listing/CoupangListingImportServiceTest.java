@@ -85,6 +85,7 @@ class CoupangListingImportServiceTest {
     @Mock private ListingAssetService listingAssetService;
     @Mock private ListingMarketSyncService listingMarketSyncService;
     @Mock private ListingMarketValueService listingMarketValueService;
+    @Mock private com.pms.service.masterstock.MasterStockRecalculator masterStockRecalculator;
     @Mock private ListingChannel channel;
     @InjectMocks private CoupangListingImportServiceImpl service;
 
@@ -412,6 +413,33 @@ class CoupangListingImportServiceTest {
         assertThat(saved.getOptionNameSource()).isEqualTo(GeneratedContentSource.MANUAL_OVERRIDE);
         assertThat(saved.getSellingPrice()).isEqualByComparingTo("12900");
         assertThat(saved.getPriceSource()).isEqualTo(GeneratedContentSource.MANUAL_OVERRIDE);
+    }
+
+    @Test
+    void testImportIntoActualMasterLeavesChannelStockEmpty() {
+        // FEATURE_2612_03 / D45: an ACTUAL master's channel option carries no number; the master recomputes instead.
+        MasterProductOption existing = masterOption(10L, "1세트");
+        MasterProduct actualMaster = master().toBuilder().stockMode(com.pms.domain.MasterStockMode.ACTUAL).build();
+        given(masterProductRepository.findScopedById(MASTER_ID)).willReturn(Optional.of(actualMaster));
+        given(masterProductComponentRepository.findByMasterProductId(MASTER_ID)).willReturn(components());
+        givenForwardMapping(true);
+        givenAccount();
+        givenMarket(marketProduct(new ImportedProduct.Option("6입", "8123", "98123",
+                new BigDecimal("12900"), new BigDecimal("15900"), 30)));
+        given(platformCategoryRepository.findByPlatformAndCode(PLATFORM, COUPANG_CATEGORY))
+                .willReturn(Optional.empty());
+        given(masterProductOptionRepository.findByMasterProductId(MASTER_ID)).willReturn(List.of(existing));
+        given(masterProductOptionItemRepository.findByOptionIdIn(List.of(10L))).willReturn(List.of(
+                MasterProductOptionItem.builder().option(existing).product(product(PRODUCT_A)).quantity(6).build(),
+                MasterProductOptionItem.builder().option(existing).product(product(PRODUCT_B)).quantity(1).build()));
+        givenSavesReturnIds();
+
+        service.importListing(MASTER_ID, importRequest(spec("6입", "8123", 6, 1)));
+
+        ArgumentCaptor<ProductListingOption> captor = ArgumentCaptor.forClass(ProductListingOption.class);
+        verify(productListingOptionRepository).save(captor.capture());
+        assertThat(captor.getValue().getStockQuantity()).isNull();
+        verify(masterStockRecalculator).writeOptionStocks(MASTER_ID);
     }
 
     @Test

@@ -18,6 +18,7 @@ import com.pms.repository.ProductListingOptionRepository;
 import com.pms.service.CarrierCodeService;
 import com.pms.service.ShipmentParcelRecorder;
 import com.pms.service.coupang.CoupangOrderStatusSyncer.StatusSyncResult;
+import com.pms.service.masterstock.MasterUnitStockAdjuster;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -38,6 +39,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
@@ -97,7 +99,8 @@ class CoupangOrderStatusSyncerTest {
         syncer = new CoupangOrderStatusSyncer(
                 coupangApiClient,
                 new OrderUpserter(orderRepository(), shipmentRepository(), lineRepository(), mirrorRepository(),
-                        listingOptionRepository(), carrierCodeService, shipmentParcelRecorder),
+                        listingOptionRepository(), carrierCodeService, shipmentParcelRecorder,
+                        mock(MasterUnitStockAdjuster.class)),
                 props, new ObjectMapper());
     }
 

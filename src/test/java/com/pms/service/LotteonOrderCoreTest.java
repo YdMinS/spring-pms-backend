@@ -33,6 +33,7 @@ import com.pms.service.lotteon.LotteonOrderSyncService;
 import com.pms.service.lotteon.LotteonOrderSyncServiceImpl;
 import com.pms.service.lotteon.LotteonOrderUpserter;
 import com.pms.service.lotteon.LotteonPaths;
+import com.pms.service.masterstock.MasterUnitStockAdjuster;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -85,6 +86,7 @@ class LotteonOrderCoreTest {
     @Mock private LotteonClaimSyncAdapter lotteonClaimSyncAdapter;
     @Mock private ShipmentParcelRecorder shipmentParcelRecorder;
     @Mock private CarrierCodeService carrierCodeService;
+    @Mock private MasterUnitStockAdjuster masterUnitStockAdjuster;
 
     private final MarketplaceAccount account = MarketplaceAccount.builder().id(9L).platform(Platform.LOTTEON)
             .seller(Seller.builder().id(3L).sellerName("판매자").build())
@@ -93,7 +95,8 @@ class LotteonOrderCoreTest {
 
     private LotteonOrderUpserter upserter() {
         return new LotteonOrderUpserter(orderRepository, orderShipmentRepository, orderLineRepository,
-                lotteonOrderLineRepository, productListingOptionRepository, shipmentParcelRecorder, carrierCodeService);
+                lotteonOrderLineRepository, productListingOptionRepository, shipmentParcelRecorder, carrierCodeService,
+                masterUnitStockAdjuster);
     }
 
     private LotteonOrderAcknowledgeAdapter acknowledgeAdapter() {
@@ -147,6 +150,27 @@ class LotteonOrderCoreTest {
         assertThat(mirror.getValue().getProcSeq()).isEqualTo("1");
         assertThat(mirror.getValue().getPlatformStatus()).isEqualTo("11");
         assertThat(mirror.getValue().getRaw()).doesNotContain("010-1", "서울", "문앞", "홍길동");
+    }
+
+    @Test
+    void testNewRowReportsCreatedLine() throws Exception {
+        JsonNode row = JSON.readTree("""
+                {"odNo":"OD1","odSeq":1,"procSeq":1,"dvRtrvDvsCd":"DV","odTypCd":"10","odPrgsStepCd":"11",
+                 "cmbnDvPsbYn":"Y","cmbnDvGrpNo":"777","spdNm":"상품","sitmNm":"빨강","eitmNo":"55",
+                 "odQty":2,"slPrc":5000,"slAmt":10000,"odCmptDttm":"20261110093000"}
+                """);
+        given(lotteonOrderLineRepository.findByMarketplaceAccount_IdAndOdNoAndOdSeq(9L, "OD1", "1"))
+                .willReturn(Optional.empty());
+        given(orderRepository.findByMarketplaceAccount_IdAndExternalOrderId(9L, "OD1")).willReturn(Optional.empty());
+        given(orderRepository.save(any(Order.class))).willAnswer(inv -> inv.getArgument(0));
+        given(orderShipmentRepository.findByOrder_IdAndExternalShipmentId(any(), eq("OD1-G777")))
+                .willReturn(Optional.empty());
+        given(orderShipmentRepository.save(any(OrderShipment.class))).willAnswer(inv -> inv.getArgument(0));
+        given(orderLineRepository.save(any(OrderLine.class))).willAnswer(inv -> inv.getArgument(0));
+
+        upserter().upsertRows(account, List.of(row));
+
+        verify(masterUnitStockAdjuster, times(1)).onLineCreated(any());
     }
 
     @Test

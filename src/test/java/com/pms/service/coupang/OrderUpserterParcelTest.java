@@ -21,6 +21,7 @@ import com.pms.service.CarrierCodeService;
 import com.pms.service.ShipmentParcelRecorder;
 import com.pms.service.ShipmentParcelRemover;
 import com.pms.service.coupang.OrderUpserter.UpsertCount;
+import com.pms.service.masterstock.MasterUnitStockAdjuster;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -37,6 +38,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
@@ -85,7 +87,8 @@ class OrderUpserterParcelTest {
         upserter = new OrderUpserter(orderRepository, orderShipmentRepository, orderLineRepository,
                 coupangOrderLineRepository, productListingOptionRepository, carrierCodeService,
                 new ShipmentParcelRecorder(shipmentParcelRepository,
-                        shipmentParcelRemover));
+                        shipmentParcelRemover),
+                mock(MasterUnitStockAdjuster.class));
 
         account = MarketplaceAccountFixture.coupangStubBuilder("A00012345", null)
                 .id(1L).platform(Platform.COUPANG).isActive(true).build();

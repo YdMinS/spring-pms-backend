@@ -1,5 +1,6 @@
 package com.pms.dto.response;
 
+import com.pms.domain.MasterStockMode;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -60,6 +61,13 @@ public class MasterProductResponse {
             + "(0 on every other endpoint)", example = "0")
     private int priceRecalcFailedCount;
 
+    @Schema(description = "FEATURE_2612_03 / D17: stock mode (ALWAYS_STOCKED | ACTUAL)", example = "ALWAYS_STOCKED")
+    private MasterStockMode stockMode;
+
+    @Schema(description = "FEATURE_2612_03 / D47: sum of unshipped shortage units of this master (0 = no shortage)",
+            example = "0")
+    private int shortageUnits;
+
     @Getter
     @NoArgsConstructor
     @AllArgsConstructor
@@ -80,5 +88,13 @@ public class MasterProductResponse {
 
         @Schema(description = "Net content unit as stored: G/KG/L/ML", example = "G", nullable = true)
         private String netContentUnit;
+
+        @Schema(description = "FEATURE_2612_03 / D26: unit stock of this component (null = not entered)",
+                example = "4", nullable = true)
+        private Integer unitStock;
+
+        @Schema(description = "FEATURE_2612_03 / D47: unshipped shortage units of this component (0 = no shortage)",
+                example = "0")
+        private int shortUnits;
     }
 }

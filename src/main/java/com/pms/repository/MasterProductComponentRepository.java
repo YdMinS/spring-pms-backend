@@ -1,7 +1,9 @@
 package com.pms.repository;
 
 import com.pms.domain.MasterProductComponent;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -50,6 +52,17 @@ public interface MasterProductComponentRepository extends JpaRepository<MasterPr
     List<Object[]> findChannelListingIdsByProductIds(@Param("productIds") Collection<Long> productIds);
 
     void deleteByMasterProductId(Long masterProductId);
+
+    /**
+     * Pessimistic write lock on every component row of one master, product id ascending (FEATURE_2612_03 / R17 ·
+     * D46). Every change of unit stock or shortage takes this lock first; it is released at transaction end.
+     *
+     * <p>🔴 Call it only through {@code MasterStockRecalculator.lockComponents}. No {@code join fetch} here — it
+     * would lock the product rows too.</p>
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select c from MasterProductComponent c where c.masterProduct.id = :masterId order by c.product.id asc")
+    List<MasterProductComponent> lockByMasterProductId(@Param("masterId") Long masterId);
 
     /**
      * Masters that contain <b>at least one</b> of {@code productIds} (2609_79 / UX D74·D79).

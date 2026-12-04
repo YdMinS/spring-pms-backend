@@ -10,6 +10,7 @@ import com.pms.dto.response.MergeProductsResponse;
 import com.pms.exception.BusinessException;
 import com.pms.exception.ResourceNotFoundException;
 import com.pms.repository.BoxRecipeRepository;
+import com.pms.repository.MasterUnitShortageRepository;
 import com.pms.repository.PriceChangeLogRepository;
 import com.pms.repository.ProductImageRepository;
 import com.pms.repository.ProductPurchasePlaceRepository;
@@ -78,6 +79,7 @@ public class ProductMergeService {
     private final LotLedgerService lotLedgerService;
     private final SellerDebtRepository sellerDebtRepository;
     private final BasePriceFillService basePriceFillService;
+    private final MasterUnitShortageRepository masterUnitShortageRepository;
 
     /**
      * Run one merge.
@@ -163,6 +165,8 @@ public class ProductMergeService {
         // FEATURE_2611_09 / D1 · D11: the master links, with no checkbox (D2). Counted before applyFields so the
         // migration note carries it.
         List<Long> changedMasterIds = mergeMasterLinkService.moveLinks(masterPlan, target, source);
+        // FEATURE_2612_03 / D54: no checkbox — a shortage follows its product; the locks were taken by replaceComponentProduct.
+        moved.put("unitShortages", masterUnitShortageRepository.reassignProduct(target, sourceId));
         moved.put("masterProducts", masterPlan.sourceMasterCount());
 
         String representativeUrl = renumberGallery(targetId, sourceImageIds, representative);

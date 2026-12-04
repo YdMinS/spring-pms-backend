@@ -4,6 +4,8 @@ import com.pms.config.CoupangProperties;
 import com.pms.domain.ClaimStatus;
 import com.pms.domain.InquiryStatus;
 import com.pms.domain.OrderStatus;
+import com.pms.domain.AlertType;
+import com.pms.dto.response.AlertFeedItemResponse;
 import com.pms.dto.response.AlertSummaryResponse;
 import com.pms.repository.CustomerInquiryRepository;
 import com.pms.repository.OrderClaimRepository;
@@ -19,6 +21,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.Collection;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -38,6 +41,7 @@ class AlertSummaryServiceImplTest {
     @Mock private OrderClaimRepository orderClaimRepository;
     @Mock private CustomerInquiryRepository customerInquiryRepository;
     @Mock private OrderLineRepository orderLineRepository;
+    @Mock private StockShortageAlerts stockShortageAlerts;
 
     private CoupangProperties coupangProperties;
     private AlertSummaryServiceImpl service;
@@ -46,7 +50,7 @@ class AlertSummaryServiceImplTest {
     void setUp() {
         coupangProperties = new CoupangProperties();
         service = new AlertSummaryServiceImpl(orderClaimRepository, customerInquiryRepository,
-                orderLineRepository, new AlertWindows(coupangProperties));
+                orderLineRepository, new AlertWindows(coupangProperties), stockShortageAlerts);
     }
 
     @Test
@@ -129,5 +133,24 @@ class AlertSummaryServiceImplTest {
 
         assertThat(result.paidOrders()).isEqualTo(12);
         assertThat(result.newOrders()).isEqualTo(5);
+    }
+
+    @Test
+    void summaryAddsStockShortageOrdersToTodoCount() {
+        given(orderLineRepository.countPaidOrders(OrderStatus.PAID)).willReturn(9L);
+        given(orderLineRepository.countNewOrders(eq(OrderStatus.PAID), any())).willReturn(4L);
+        given(orderClaimRepository.countOpenForAlerts(any(), any())).willReturn(2L);
+        given(customerInquiryRepository.countOpenForAlerts(any(), any())).willReturn(1L);
+        given(stockShortageAlerts.rows()).willReturn(List.of(shortageRow(1L), shortageRow(2L), shortageRow(3L)));
+
+        AlertSummaryResponse result = service.summary();
+
+        assertThat(result.stockShortageOrders()).isEqualTo(3);
+        assertThat(result.todoCount()).isEqualTo(10);     // 4 + 2 + 1 + 3
+    }
+
+    private AlertFeedItemResponse shortageRow(long refId) {
+        return new AlertFeedItemResponse(AlertType.STOCK_SHORTAGE, refId, "O-" + refId, "COUPANG",
+                null, null, null, "생수 1개", LocalDateTime.of(2026, 12, 5, 10, 0), null);
     }
 }

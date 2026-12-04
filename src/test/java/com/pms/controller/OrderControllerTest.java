@@ -469,4 +469,31 @@ class OrderControllerTest extends BaseIntegrationTest {
         mockMvc.perform(get("/api/orders/lines/999999/detail").header("Authorization", "Bearer " + userToken))
                 .andExpect(status().isNotFound());
     }
+
+    // ── FEATURE_2612_03: one order line as a list row (PLAN D52) ──────────────────────
+
+    @Test
+    void getOrderRow_returnsListRow() throws Exception {
+        OrderLine line = orderLineRepository.findAll().get(0);
+
+        mockMvc.perform(get("/api/orders/lines/" + line.getId()).header("Authorization", "Bearer " + userToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(line.getId()))
+                .andExpect(jsonPath("$.data.externalOrderId").value("O1"))
+                .andExpect(jsonPath("$.data.sellerName").value("테스트셀러"));
+    }
+
+    @Test
+    void getOrderRow_requiresAuth() throws Exception {
+        OrderLine line = orderLineRepository.findAll().get(0);
+
+        mockMvc.perform(get("/api/orders/lines/" + line.getId()))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void getOrderRow_unknownLine_returns404() throws Exception {
+        mockMvc.perform(get("/api/orders/lines/999999").header("Authorization", "Bearer " + userToken))
+                .andExpect(status().isNotFound());
+    }
 }

@@ -16,6 +16,7 @@ import com.pms.repository.ProductListingOptionRepository;
 import com.pms.service.CarrierCodeService;
 import com.pms.service.ShipmentParcelRecorder;
 import com.pms.service.coupang.OrderUpserter.UpsertCount;
+import com.pms.service.masterstock.MasterUnitStockAdjuster;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -81,6 +82,7 @@ public class ElevenstOrderUpserter {
     private final ProductListingOptionRepository productListingOptionRepository;
     private final ShipmentParcelRecorder shipmentParcelRecorder;
     private final CarrierCodeService carrierCodeService;
+    private final MasterUnitStockAdjuster masterUnitStockAdjuster;
 
     /** Rows of one list call. Returns (new lines, updated lines). */
     @Transactional
@@ -200,6 +202,7 @@ public class ElevenstOrderUpserter {
                 .platformStatus(list.code())
                 .raw(raw(row))
                 .build());
+        masterUnitStockAdjuster.onLineCreated(line);
         return new UpsertCount(1, 0);
     }
 

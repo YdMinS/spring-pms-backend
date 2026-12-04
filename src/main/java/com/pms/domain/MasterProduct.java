@@ -151,4 +151,14 @@ public class MasterProduct extends BaseEntity {
     @Convert(converter = MapStringConverter.class)
     @Column(name = "shipping_override", columnDefinition = "TEXT")
     private Map<String, String> shippingOverride;
+
+    /**
+     * How this master's stock is kept (FEATURE_2612_03 / D16 · D17). ALWAYS_STOCKED = option stock left empty and
+     * sent as 9999 unless sold out; ACTUAL = option stock computed from the components' unit stock (D26).
+     * Existing masters start as ALWAYS_STOCKED (D23, changeset 137). VARCHAR, not boolean → no MySQL BIT trap.
+     */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "stock_mode", nullable = false, length = 20)
+    @Builder.Default
+    private MasterStockMode stockMode = MasterStockMode.ALWAYS_STOCKED;
 }

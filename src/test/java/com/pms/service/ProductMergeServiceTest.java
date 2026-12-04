@@ -90,6 +90,7 @@ class ProductMergeServiceTest {
     @Mock private MasterProductComponentRepository masterProductComponentRepository;
     @Mock private MasterProductOptionItemRepository masterProductOptionItemRepository;
 
+    @Mock private com.pms.repository.MasterUnitShortageRepository masterUnitShortageRepository;
     @InjectMocks private ProductMergeService service;
 
     private Product target;
@@ -189,6 +190,22 @@ class ProductMergeServiceTest {
         verify(priceChangeLogRepository, never()).reassignProduct(any(), any());
         verifyNoInteractions(shoppingListItemRepository);
         assertLinksUntouched();
+    }
+
+    @Test
+    @DisplayName("FEATURE_2612_03 / D54: shortages move to the kept product right after the master links")
+    void testMergeMovesUnitShortagesAfterMasterLinks() {
+        givenBothProductsExist();
+        givenNoMasterLinks();
+        givenSnapshotIsWritten();
+        given(masterUnitShortageRepository.reassignProduct(target, SOURCE_ID)).willReturn(2);
+
+        MergeProductsResponse response = service.merge(request(noFields(), noTransfers()));
+
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(mergeMasterLinkService, masterUnitShortageRepository);
+        order.verify(mergeMasterLinkService).moveLinks(NO_MASTERS, target, source);
+        order.verify(masterUnitShortageRepository).reassignProduct(target, SOURCE_ID);
+        assertThat(response.moved()).containsEntry("unitShortages", 2);
     }
 
     @Test

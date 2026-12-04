@@ -55,6 +55,7 @@ class AlertFeedServiceImplTest {
     @Mock private OrderLineRepository orderLineRepository;
     @Mock private OrderClaimRepository orderClaimRepository;
     @Mock private CustomerInquiryRepository customerInquiryRepository;
+    @Mock private StockShortageAlerts stockShortageAlerts;
 
     private CoupangProperties coupangProperties;
     private AlertFeedServiceImpl service;
@@ -64,7 +65,7 @@ class AlertFeedServiceImplTest {
         // 🔴 기간 계산은 목이 아니라 실제 설정값으로 본다 — 이 테스트가 잡아야 하는 회귀가 바로 그 계산이다.
         coupangProperties = new CoupangProperties();
         service = new AlertFeedServiceImpl(orderLineRepository, orderClaimRepository,
-                customerInquiryRepository, new AlertWindows(coupangProperties));
+                customerInquiryRepository, new AlertWindows(coupangProperties), stockShortageAlerts);
     }
 
     @Test
@@ -266,7 +267,59 @@ class AlertFeedServiceImplTest {
         assertThat(tieId.getValue()).isEqualTo(Long.MAX_VALUE);
     }
 
+    @Test
+    void feedAddsStockShortageRowsAfterOthersAtSameTime() {
+        given(orderLineRepository.findNewOrderAlerts(any(), any(), any(), any(), any()))
+                .willReturn(List.of(orderRow(11L, T_MID)));
+        given(stockShortageAlerts.rows()).willReturn(List.of(shortageRow(7L, T_MID)));
+
+        AlertFeedResponse result = service.feed(null, null, 50);
+
+        assertThat(result.items()).extracting(AlertFeedItemResponse::alertType, AlertFeedItemResponse::refId)
+                .containsExactly(
+                        org.assertj.core.groups.Tuple.tuple(AlertType.ORDER, 11L),
+                        org.assertj.core.groups.Tuple.tuple(AlertType.STOCK_SHORTAGE, 7L));
+    }
+
+    @Test
+    void feedFiltersStockShortageByType() {
+        given(stockShortageAlerts.rows()).willReturn(List.of(shortageRow(7L, T_MID)));
+
+        AlertFeedResponse result = service.feed(AlertType.STOCK_SHORTAGE, null, 50);
+
+        assertThat(result.items()).extracting(AlertFeedItemResponse::alertType, AlertFeedItemResponse::refId)
+                .containsExactly(org.assertj.core.groups.Tuple.tuple(AlertType.STOCK_SHORTAGE, 7L));
+        verify(orderLineRepository, never()).findNewOrderAlerts(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void feedAppliesCursorToStockShortageRows() {
+        given(stockShortageAlerts.rows()).willReturn(List.of(
+                shortageRow(7L, T_MID), shortageRow(5L, T_MID), shortageRow(9L, T_OLD)));
+
+        AlertFeedResponse result = service.feed(AlertType.STOCK_SHORTAGE,
+                new AlertCursor(T_MID, AlertType.STOCK_SHORTAGE, 7L).encode(), 50);
+
+        assertThat(result.items()).extracting(AlertFeedItemResponse::refId).containsExactly(5L, 9L);
+    }
+
+    @Test
+    void feedReadsOnlyPageSizeOfStockShortageRows() {
+        given(stockShortageAlerts.rows()).willReturn(List.of(
+                shortageRow(1L, T_NEW), shortageRow(2L, T_MID), shortageRow(3L, T_OLD)));
+
+        AlertFeedResponse result = service.feed(AlertType.STOCK_SHORTAGE, null, 2);
+
+        assertThat(result.items()).hasSize(2);
+        assertThat(result.nextCursor()).isNotNull();
+    }
+
     // ------------------------------------------------------------- fixtures
+
+    private AlertFeedItemResponse shortageRow(long refId, LocalDateTime orderedAt) {
+        return new AlertFeedItemResponse(AlertType.STOCK_SHORTAGE, refId, "O-" + refId,
+                Platform.COUPANG.name(), "셀러A", "생수 묶음", null, "생수 2개", orderedAt, null);
+    }
 
     private NewOrderAlertRow orderRow(long orderId, LocalDateTime orderedAt) {
         return new NewOrderAlertRow(orderId, "O-" + orderId, orderedAt, Platform.COUPANG,

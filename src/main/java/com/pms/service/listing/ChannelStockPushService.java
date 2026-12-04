@@ -4,9 +4,10 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Sends saved channel option stocks to the market (FEATURE_2611_19 / D1 · D26) — the one place both entries use: the
- * 「채널별 재고」 save ({@link ListingOptionService#setOptionStocks}) and the master option save
- * ({@code MasterProductService.updateOption}, D10 · D27).
+ * Sends saved channel option stocks to the market (FEATURE_2611_19 / D1 · D26) — the one place every entry uses: the
+ * 「채널별 재고」 save ({@link ListingOptionService#setOptionStocks}), the master option save
+ * ({@code MasterProductService.updateOption}, D10 · D27) and the master stock endpoints and hooks
+ * ({@code MasterStockServiceImpl} · {@code MasterStockRecalculator}, FEATURE_2612_03).
  *
  * <p>🔴 Call it <b>after</b> the stock save has committed. A refusal never undoes the save (D6) and never touches the
  * listing's 「마켓 반영 필요」 flag (D31) — it only comes back as a {@link StockPushLine.Result#FAILED} line.</p>

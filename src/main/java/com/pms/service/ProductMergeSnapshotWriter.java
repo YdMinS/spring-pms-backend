@@ -37,7 +37,7 @@ import java.util.Map;
  *
  * <p>There is no rollback feature — this file is the evidence that makes an undo possible by hand. It is
  * written <b>before</b> a single row moves and holds: both products' current field values, the row ids of
- * the nine tables that reference a product, the {@code box_recipe} rows about to be deleted, and — since
+ * the ten tables that reference a product, the {@code box_recipe} rows about to be deleted, and — since
  * FEATURE_2611_09 / D22 — under {@code masterLinks}: every master the merge deletes in full (master row,
  * components, options, option quantities, photos, cover mapping, collage rows) and every listing that moves
  * with its option links as they were before the move.</p>
@@ -60,7 +60,7 @@ public class ProductMergeSnapshotWriter {
     private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
 
     /**
-     * The nine tables carrying a {@code product_id} FK (PLAN, verified 2026-09-22 by
+     * The ten tables carrying a {@code product_id} FK (PLAN, verified 2026-09-22 and again for FEATURE_2612_03 by
      * {@code grep -l 'JoinColumn(name = "product_id"' domain/*.java}). The two link tables are listed with the
      * history ones — the merge rewrites their rows in place (FEATURE_2611_09 / D3), so these ids stay valid.
      *
@@ -77,6 +77,8 @@ public class ProductMergeSnapshotWriter {
             "product_image",
             "shopping_list_item",
             "price_change_log",
+            // FEATURE_2612_03 / D54: shortages move with the product (changeset 137).
+            "master_unit_shortage",
             // FEATURE_2609_76 / D16: the merge adds the source's places to the target, so the target's link row
             // ids from BEFORE the merge are what tells an undo which rows to remove.
             "product_purchase_place");
@@ -111,7 +113,7 @@ public class ProductMergeSnapshotWriter {
             perSide.put("source", rowIds(table, source.getId()));
             references.put(table, perSide);
         }
-        // box_recipe is the tenth reference and neither the FK grep nor information_schema finds it: the
+        // box_recipe is the eleventh reference and neither the FK grep nor information_schema finds it: the
         // product id is embedded in a sorted string key (PLAN D12). Those rows are deleted by the merge, so
         // their ids are the only trace left.
         references.put("box_recipe", Map.of("source", boxRecipeIds(source.getId())));

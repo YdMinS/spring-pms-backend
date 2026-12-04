@@ -21,6 +21,7 @@ import com.pms.service.claim.ClaimUpserter;
 import com.pms.service.claim.CoupangReturnClaimParser;
 import com.pms.service.coupang.CoupangReturnSyncService.CancelSyncResult;
 import com.pms.service.coupang.CoupangReturnSyncService.ClaimTrackingResult;
+import com.pms.service.masterstock.MasterUnitStockAdjuster;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -58,6 +59,7 @@ class CoupangReturnSyncServiceImplTest {
     @Mock private OrderLineRepository orderLineRepository;
     @Mock private ClaimUpserter claimUpserter;      // 클레임 적재는 별도 트랜잭션 — 취소 보정과 분리 검증
     @Mock private OrderClaimRepository orderClaimRepository;
+    @Mock private MasterUnitStockAdjuster masterUnitStockAdjuster;
 
     private static final DateTimeFormatter DATE_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd");
 
@@ -81,7 +83,8 @@ class CoupangReturnSyncServiceImplTest {
         service = new CoupangReturnSyncServiceImpl(
                 coupangApiClient, coupangOrderLineRepository, orderLineRepository, props, new ObjectMapper(),
                 new CoupangReturnClaimParser(), claimUpserter, orderClaimRepository,
-                new ClaimStaleSweeper(orderClaimRepository, props), new ClaimTrackingSlicer());
+                new ClaimStaleSweeper(orderClaimRepository, props), new ClaimTrackingSlicer(),
+                masterUnitStockAdjuster);
     }
 
     @Test
@@ -102,6 +105,20 @@ class CoupangReturnSyncServiceImplTest {
         assertThat(saved.getCancelQty()).isEqualTo(2);
         assertThat(saved.purchasableQty()).isEqualTo(8);
         assertThat(result.matchedUpdated()).isEqualTo(1);
+    }
+
+    @Test
+    void testApplyCancelReportsCancelChange() {
+        given(coupangApiClient.get(anyString(), contains("cancelType=CANCEL"), any()))
+                .willReturn(oneCancel("O1", "B1", "I1", 2));
+        given(coupangApiClient.get(anyString(), contains("status="), any())).willReturn(emptyData());
+        OrderLine existing = orderLine(7L, OrderStatus.PAID, 10);
+        given(coupangOrderLineRepository.findByMarketplaceAccount_IdAndShipmentBoxIdAndOrderIdRawAndVendorItemId(
+                1L, "B1", "O1", "I1")).willReturn(Optional.of(mirror(existing)));
+
+        service.syncCancels(account);
+
+        verify(masterUnitStockAdjuster).onCancelQtyChanged(7L, OrderStatus.PAID, 0, 2);
     }
 
     @Test
