@@ -45,7 +45,6 @@ import java.util.stream.Collectors;
  * <p>❌ Do not compute unit stock → option stock anywhere else.</p>
  *
  * <pre>
- * Map&lt;Long, List&lt;Long&gt;&gt; before = recalculator.snapshot(masterId);
  * recalculator.lockComponents(masterId);
  * ... save unit stock ...
  * recalculator.pushAfterCommit(recalculator.recalculate(masterId));
