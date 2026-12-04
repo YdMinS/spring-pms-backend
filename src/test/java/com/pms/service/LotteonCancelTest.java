@@ -38,6 +38,7 @@ import com.pms.service.lotteon.LotteonOrderApi;
 import com.pms.service.lotteon.LotteonOrderSellerServiceImpl;
 import com.pms.service.lotteon.LotteonOrderSyncServiceImpl;
 import com.pms.service.lotteon.LotteonOrderUpserter;
+import com.pms.service.masterstock.MasterUnitStockAdjuster;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -88,6 +89,7 @@ class LotteonCancelTest {
     @Mock private SyncStatusRecorder syncStatusRecorder;
     @Mock private LotteonClaimSyncAdapter lotteonClaimSyncAdapter;
     @Mock private CarrierCodeService carrierCodeService;
+    @Mock private MasterUnitStockAdjuster masterUnitStockAdjuster;
 
     private final MarketplaceAccount account = MarketplaceAccount.builder().id(9L).platform(Platform.LOTTEON)
             .seller(Seller.builder().id(3L).sellerName("판매자").build())
@@ -99,7 +101,7 @@ class LotteonCancelTest {
 
     private LotteonCancelRequestUpserter upserter() {
         return new LotteonCancelRequestUpserter(lotteonCancelRequestRepository, lotteonOrderLineRepository,
-                orderLineRepository);
+                orderLineRepository, masterUnitStockAdjuster);
     }
 
     private LotteonCancelRequestServiceImpl cancelRequestService() {
@@ -162,6 +164,23 @@ class LotteonCancelTest {
         verify(orderLineRepository).save(line.capture());
         assertThat(line.getValue().getCancelQty()).isEqualTo(2);
         assertThat(line.getValue().getHoldQty()).isZero();
+    }
+
+    @Test
+    void testResumReportsCancelChange() throws Exception {
+        OrderLine line7 = line(7L, OrderStatus.PAID);
+        given(lotteonCancelRequestRepository.findByMarketplaceAccount_IdAndClmNoAndOdSeq(9L, "C1", "1"))
+                .willReturn(Optional.empty());
+        given(lotteonCancelRequestRepository.save(any(LotteonCancelRequest.class)))
+                .willAnswer(inv -> inv.getArgument(0));
+        given(lotteonCancelRequestRepository.findByMarketplaceAccount_IdAndOdNoAndOdSeq(9L, "OD1", "1"))
+                .willReturn(List.of(request(1L, "C1", "21", 1, line7)));
+        given(lotteonOrderLineRepository.findByMarketplaceAccount_IdAndOdNoAndOdSeq(9L, "OD1", "1"))
+                .willReturn(Optional.of(mirror(line7, "1", "11")));
+
+        upserter().upsertRows(account, List.of(cancelRow("21")));
+
+        verify(masterUnitStockAdjuster).onCancelQtyChanged(7L, OrderStatus.PAID, 0, 1);
     }
 
     @Test

@@ -16,6 +16,7 @@ import com.pms.repository.OrderShipmentRepository;
 import com.pms.repository.ProductListingOptionRepository;
 import com.pms.service.CarrierCodeService;
 import com.pms.service.ShipmentParcelRecorder;
+import com.pms.service.masterstock.MasterUnitStockAdjuster;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -72,6 +73,7 @@ public class OrderUpserter {
     private final ProductListingOptionRepository productListingOptionRepository;
     private final CarrierCodeService carrierCodeService;
     private final ShipmentParcelRecorder shipmentParcelRecorder;
+    private final MasterUnitStockAdjuster masterUnitStockAdjuster;
 
     /** box 1개의 orderItems 전부를 upsert. 반환 = (신규, 갱신) 건수. */
     @Transactional
@@ -127,7 +129,10 @@ public class OrderUpserter {
                 kept++;
                 continue;
             }
+            OrderStatus statusBefore = line.getStatus();
+            int cancelBefore = line.getCancelQty() == null ? 0 : line.getCancelQty();
             orderLineRepository.save(line.toBuilder().cancelQty(line.getOrderQty()).build());
+            masterUnitStockAdjuster.onCancelQtyChanged(line.getId(), statusBefore, cancelBefore, line.getOrderQty());
             cancelled++;
         }
         log.info("[order-upsert] marked cancelled from marketplace: orderId={} cancelledLines={} keptLines={}",
@@ -290,6 +295,8 @@ public class OrderUpserter {
         if (existing.isPresent()) {
             CoupangOrderLine mirror = existing.get();
             OrderLine line = mirror.getOrderLine();
+            OrderStatus statusBefore = line.getStatus();
+            int cancelBefore = line.getCancelQty() == null ? 0 : line.getCancelQty();
             orderLineRepository.save(line.toBuilder()
                     .status(status)
                     .orderQty(shippingCount)
@@ -302,6 +309,7 @@ public class OrderUpserter {
                             ? line.getProductListingOption()
                             : resolveListingOption(vendorItemId))
                     .build());
+            masterUnitStockAdjuster.onCancelQtyChanged(line.getId(), statusBefore, cancelBefore, cancelCount);
             coupangOrderLineRepository.save(mirror.toBuilder()
                     .platformStatus(platformStatus)
                     .raw(rawJson)
@@ -335,6 +343,8 @@ public class OrderUpserter {
                 .platformStatus(platformStatus)
                 .raw(rawJson)
                 .build());
+        // after the mirror row: the expander's Coupang fallback reads it (FEATURE_2612_03 / D32)
+        masterUnitStockAdjuster.onLineCreated(line);
         return true;
     }
 

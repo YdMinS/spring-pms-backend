@@ -19,6 +19,7 @@ import com.pms.service.OrderCancelResult.FailedLine;
 import com.pms.service.OrderCancelResult.SkippedLine;
 import com.pms.service.coupang.CoupangApiClient;
 import com.pms.service.coupang.CoupangCredentials;
+import com.pms.service.masterstock.MasterUnitStockAdjuster;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -66,6 +67,7 @@ public class CoupangOrderCancelAdapter implements OrderCancelAdapter {
     private final CoupangOrderLineRepository coupangOrderLineRepository;
     private final OrderCancelActionRepository orderCancelActionRepository;
     private final ObjectMapper objectMapper;
+    private final MasterUnitStockAdjuster masterUnitStockAdjuster;
 
     @Override
     public Platform platform() {
@@ -148,6 +150,7 @@ public class CoupangOrderCancelAdapter implements OrderCancelAdapter {
             }
 
             List<OrderLine> writeBack = new ArrayList<>();
+            List<CancelBefore> writeBackBefore = new ArrayList<>();
             for (Map.Entry<GroupKey, List<Item>> entry : groups.entrySet()) {
                 GroupKey key = entry.getKey();
                 List<Item> items = entry.getValue();
@@ -167,6 +170,8 @@ public class CoupangOrderCancelAdapter implements OrderCancelAdapter {
                         String receiptType = receipt == null ? null : receipt.receiptType();
                         OrderLine updated = applyCancel(item, receiptType);
                         writeBack.add(updated);
+                        writeBackBefore.add(new CancelBefore(item.line().getId(), item.line().getStatus(),
+                                item.line().getCancelQty() == null ? 0 : item.line().getCancelQty()));
                         OrderStatus resultStatus = updated.effectiveStatus();
                         cancelled.add(new CancelledLine(item.line().getId(), item.quantity(),
                                 updated.getCancelQty(), updated.getHoldQty(),
@@ -188,7 +193,7 @@ public class CoupangOrderCancelAdapter implements OrderCancelAdapter {
                 }
             }
 
-            writeBack(writeBack);
+            writeBack(writeBackBefore, writeBack);
         }
     }
 
@@ -279,7 +284,7 @@ public class CoupangOrderCancelAdapter implements OrderCancelAdapter {
     }
 
     /** ⚠️ 여기서 던지면 안 된다 — 쿠팡 취소는 이미 일어났다. 실패로 보고하면 사용자가 재전송한다(D7). */
-    private void writeBack(List<OrderLine> updated) {
+    private void writeBack(List<CancelBefore> before, List<OrderLine> updated) {
         if (updated.isEmpty()) {
             return;
         }
@@ -287,6 +292,17 @@ public class CoupangOrderCancelAdapter implements OrderCancelAdapter {
             orderLineRepository.saveAll(updated);
         } catch (Exception e) {
             log.warn("주문취소 write-back 실패 (쿠팡 취소는 성공): {}", e.getMessage());
+            return;
+        }
+        // FEATURE_2612_03 / D40 · D43: unit stock follows the saved cancel quantity — values captured before the save
+        // (the lines are detached here, so no entity is passed).
+        try {
+            for (int i = 0; i < updated.size(); i++) {
+                masterUnitStockAdjuster.onCancelQtyChanged(before.get(i).lineId(), before.get(i).status(),
+                        before.get(i).cancelQty(), updated.get(i).getCancelQty());
+            }
+        } catch (Exception e) {
+            log.warn("unit stock adjust failed after Coupang cancel: {}", e.getMessage());
         }
     }
 
@@ -326,6 +342,10 @@ public class CoupangOrderCancelAdapter implements OrderCancelAdapter {
             // 기록 실패가 전송 결과를 뒤집으면 안 된다 — 이미 보낸 것은 되돌릴 수 없다.
             log.error("주문취소 감사기록 실패: line={} succeeded={}", item.line().getId(), succeeded, e);
         }
+    }
+
+    /** Line id · status · cancel quantity before the write-back (FEATURE_2612_03 / R12). */
+    private record CancelBefore(Long lineId, OrderStatus status, int cancelQty) {
     }
 
     /** 전송 단위 = 계정 × 주문번호 × 박스(D1) — 쿠팡이 박스별 호출을 요구한다. */

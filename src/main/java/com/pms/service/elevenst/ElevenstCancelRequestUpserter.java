@@ -4,9 +4,11 @@ import com.pms.domain.ElevenstCancelRequest;
 import com.pms.domain.ElevenstOrderLine;
 import com.pms.domain.MarketplaceAccount;
 import com.pms.domain.OrderLine;
+import com.pms.domain.OrderStatus;
 import com.pms.repository.ElevenstCancelRequestRepository;
 import com.pms.repository.ElevenstOrderLineRepository;
 import com.pms.repository.OrderLineRepository;
+import com.pms.service.masterstock.MasterUnitStockAdjuster;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -42,6 +44,7 @@ public class ElevenstCancelRequestUpserter {
     private final ElevenstCancelRequestRepository cancelRequestRepository;
     private final ElevenstOrderLineRepository elevenstOrderLineRepository;
     private final OrderLineRepository orderLineRepository;
+    private final MasterUnitStockAdjuster masterUnitStockAdjuster;
 
     /**
      * @param listStatus status of the list the rows came from (01 · 02 · 05) — used when a row has no
@@ -151,7 +154,10 @@ public class ElevenstCancelRequestUpserter {
         if (line.getHoldQty() == hold && line.getCancelQty() == cancel) {
             return false;
         }
+        OrderStatus statusBefore = line.getStatus();
+        int cancelBefore = line.getCancelQty() == null ? 0 : line.getCancelQty();
         orderLineRepository.save(line.toBuilder().holdQty(hold).cancelQty(cancel).build());
+        masterUnitStockAdjuster.onCancelQtyChanged(line.getId(), statusBefore, cancelBefore, cancel);
         return true;
     }
 

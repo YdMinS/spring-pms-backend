@@ -22,6 +22,7 @@ import com.pms.repository.PurchaseRecordRepository;
 import com.pms.repository.SellerRepository;
 import com.pms.repository.StockMovementRepository;
 import com.pms.service.PurchaseSettingService;
+import com.pms.service.masterstock.MasterUnitStockAdjuster;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -68,6 +69,7 @@ public class StockLedgerServiceImpl implements StockLedgerService {
     private final PurchaseSettingService purchaseSettingService;
     private final LotLedgerService lotLedgerService;
     private final LotShareUsageRepository lotShareUsageRepository;
+    private final MasterUnitStockAdjuster masterUnitStockAdjuster;
 
     @Override
     @Transactional
@@ -127,6 +129,12 @@ public class StockLedgerServiceImpl implements StockLedgerService {
             if (first == null) {
                 first = saved;
             }
+        }
+        // FEATURE_2612_03 / D40 · D42: a return intake or an exchange shipment moves the claim line's master unit stock.
+        if ((type == StockMovementType.RETURN_IN
+                || (type == StockMovementType.DISPOSAL && request.reason() == StockReason.EXCHANGE_SHIP))
+                && orderClaim != null) {
+            masterUnitStockAdjuster.onClaimStockRecorded(orderClaim.getOrderLine(), product.getId(), signed);
         }
         return toView(first);
     }
