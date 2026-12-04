@@ -318,4 +318,26 @@ class OrderDetailServiceImplTest {
         return ShipmentParcelItem.builder().id(id).shipmentParcel(parcel).orderLine(line).product(product)
                 .quantity(qty).build();
     }
+
+    // FEATURE_2612_03 / D52: one order line as a list row.
+
+    @Test
+    void testRowByOrderLineReturnsTheListRow() {
+        OrderLine line7 = line(7L, "생수 묶음");
+        OrderItemResponse row = OrderItemResponse.builder().id(7L).itemName("생수 묶음").build();
+        given(orderLineRepository.findWithAccountAndSellerById(7L)).willReturn(Optional.of(line7));
+        given(orderQueryService.rows(List.of(line7))).willReturn(List.of(row));
+
+        OrderItemResponse result = service.rowByOrderLine(7L);
+
+        assertThat(result).isSameAs(row);
+        verify(orderQueryService).rows(List.of(line7));
+    }
+
+    @Test
+    void testRowByOrderLineUnknownIsNotFound() {
+        given(orderLineRepository.findWithAccountAndSellerById(99L)).willReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.rowByOrderLine(99L)).isInstanceOf(ResourceNotFoundException.class);
+    }
 }

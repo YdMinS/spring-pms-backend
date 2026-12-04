@@ -10,6 +10,7 @@ import com.pms.domain.ParcelStatus;
 import com.pms.domain.ShipmentParcel;
 import com.pms.domain.ShipmentParcelItem;
 import com.pms.dto.response.OrderDetailResponse;
+import com.pms.dto.response.OrderItemResponse;
 import com.pms.exception.ResourceNotFoundException;
 import com.pms.repository.MasterProductOptionRepository;
 import com.pms.repository.OrderLineRepository;
@@ -76,6 +77,13 @@ public class OrderDetailServiceImpl implements OrderDetailService {
         ShipmentParcel parcel = parcelRepository.findWithOrderById(parcelId)
                 .orElseThrow(() -> new ResourceNotFoundException("ShipmentParcel", parcelId));
         return detail(parcel.getOrderShipment().getOrder());
+    }
+
+    @Override
+    public OrderItemResponse rowByOrderLine(Long orderLineId) {
+        OrderLine line = orderLineRepository.findWithAccountAndSellerById(orderLineId)
+                .orElseThrow(() -> new ResourceNotFoundException("OrderLine", orderLineId));
+        return orderQueryService.rows(List.of(line)).get(0);
     }
 
     private OrderDetailResponse detail(Order order) {

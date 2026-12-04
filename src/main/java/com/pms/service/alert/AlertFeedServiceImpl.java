@@ -59,6 +59,7 @@ public class AlertFeedServiceImpl implements AlertFeedService {
     private final OrderClaimRepository orderClaimRepository;
     private final CustomerInquiryRepository customerInquiryRepository;
     private final AlertWindows alertWindows;
+    private final StockShortageAlerts stockShortageAlerts;
 
     @Override
     public AlertFeedResponse feed(AlertType alertType, String rawCursor, int pageSize) {
@@ -77,6 +78,9 @@ public class AlertFeedServiceImpl implements AlertFeedService {
         }
         if (wanted(alertType, AlertType.INQUIRY)) {
             merged.addAll(inquiries(cursor, cursorTime, page));
+        }
+        if (wanted(alertType, AlertType.STOCK_SHORTAGE)) {
+            merged.addAll(stockShortages(cursor, cursorTime, pageSize));
         }
 
         // 🔴 커서 걸러내기를 여기서 다시 하지 않는다 — 쿼리가 이미 잘랐다. 두 곳에 두면 규칙이 갈라진다.
@@ -134,6 +138,18 @@ public class AlertFeedServiceImpl implements AlertFeedService {
                 InquiryStatus.openStatuses(), alertWindows.inquiryFrom(), cursorTime,
                 tieId(cursor, AlertType.INQUIRY), page);
         return inquiries.stream().map(this::toItem).toList();
+    }
+
+    // No query behind this source, so it applies the cursor itself (same rule as the queries: time < cursor, or same time and id < tieId).
+    private List<AlertFeedItemResponse> stockShortages(Optional<AlertCursor> cursor, LocalDateTime cursorTime,
+                                                       int pageSize) {
+        Long tie = tieId(cursor, AlertType.STOCK_SHORTAGE);
+        return stockShortageAlerts.rows().stream()
+                .filter(item -> item.occurredAt().isBefore(cursorTime)
+                        || (item.occurredAt().isEqual(cursorTime) && item.refId() < tie))
+                .sorted(FEED_ORDER)
+                .limit(pageSize)
+                .toList();
     }
 
     private AlertFeedItemResponse toItem(NewOrderAlertRow row) {

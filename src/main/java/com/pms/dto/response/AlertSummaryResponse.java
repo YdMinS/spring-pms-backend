@@ -20,12 +20,14 @@ package com.pms.dto.response;
  *                   메뉴 2 · 종 1 로 보인다. 다만 <b>기간 상한은 없으므로</b>(D8) 14일이 지난 결제완료 주문이
  *                   있으면 {@code newOrders} 보다 큰 것은 여전히 정상이다
  * @param newOrders  새 주문 알림 건수 = <b>주문 단위</b>, 최근 {@code coupang.sync-days}(D5·D8)
+ * @param stockShortageOrders orders with an unshipped stock shortage (FEATURE_2612_03 R20) — the same rows as the STOCK_SHORTAGE feed, no window
  * @param todoCount  종 아이콘 배지 = {@code newOrders + 기간이 걸린 미완결 클레임 + 기간이 걸린 미답변 문의}.
  *                   🔴 알림 목록의 <b>행 수와 정확히 같다</b>(D3) — 클라이언트가 따로 더하지 않게 서버가 준다.
  *                   🔴 <b>{@code openClaims + unansweredInquiries} 를 더한 값이 아니다</b>: 이쪽에는
  *                   목록과 같은 기간(D8)이 걸려 있다. 자동 종결이 정상이면 두 값이 같고, 고장 나면
  *                   달라진다 — 그 차이 자체가 고장 신호다
+ *                   FEATURE_2612_03: plus {@code stockShortageOrders}.
  */
 public record AlertSummaryResponse(long openClaims, long unansweredInquiries,
-                                   long paidOrders, long newOrders, long todoCount) {
+                                   long paidOrders, long newOrders, long stockShortageOrders, long todoCount) {
 }

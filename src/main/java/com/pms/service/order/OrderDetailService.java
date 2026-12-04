@@ -1,6 +1,7 @@
 package com.pms.service.order;
 
 import com.pms.dto.response.OrderDetailResponse;
+import com.pms.dto.response.OrderItemResponse;
 
 /**
  * The shared order detail read (FEATURE_2611_07 / PLAN D17 · D30).
@@ -13,6 +14,7 @@ import com.pms.dto.response.OrderDetailResponse;
  * <pre>
  *   orderDetailService.byOrderLine(orderLineId);   // GET /api/orders/lines/{orderLineId}/detail
  *   orderDetailService.byParcel(parcelId);         // GET /api/admin/packing/parcels/{id}/order
+ *   orderDetailService.rowByOrderLine(orderLineId);  // GET /api/orders/lines/{orderLineId}
  * </pre>
  *
  * @see com.pms.controller.OrderController
@@ -25,4 +27,7 @@ public interface OrderDetailService {
 
     /** The order the parcel belongs to. Unknown parcel = 404. */
     OrderDetailResponse byParcel(Long parcelId);
+
+    /** The order line as one row of GET /api/orders (FEATURE_2612_03 D52). Unknown line = 404. */
+    OrderItemResponse rowByOrderLine(Long orderLineId);
 }

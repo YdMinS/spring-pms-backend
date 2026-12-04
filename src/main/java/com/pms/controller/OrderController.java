@@ -59,6 +59,12 @@ public class OrderController {
         return ResponseEntity.ok(ResponseDTO.success(queryService.list(sellerId, from, to)));
     }
 
+    /** One order line as a list row — opened from the 「재고 부족 주문」 alert (FEATURE_2612_03 D52). Same role as the list. Unknown line = 404. */
+    @GetMapping("/lines/{orderLineId}")
+    public ResponseEntity<ResponseDTO<OrderItemResponse>> row(@PathVariable Long orderLineId) {
+        return ResponseEntity.ok(ResponseDTO.success(orderDetailService.rowByOrderLine(orderLineId)));
+    }
+
     /**
      * The shared order detail of the order this line belongs to (FEATURE_2611_07 / PLAN D17 · D18 · D22 · D30) —
      * opened from 「주문내역」 · 「출고관리」. Same role as the list (any logged-in user). Unknown line = 404.
