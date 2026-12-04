@@ -21,6 +21,7 @@ import java.time.LocalDateTime;
  *
  * <p>🔴 <b>피드를 만들어서 세지 않는다</b>(FEATURE_2609_51) — 화면이 60초마다 부르는 경로다.
  * 기간은 {@link AlertWindows} 에서만 가져온다: 목록과 다른 하한을 쓰면 배지와 행 수가 어긋난다(D3).
+ * <p>FEATURE_2612_03: STOCK_SHORTAGE is the exception — it has no count query, so it counts {@link StockShortageAlerts#rows()} (R20).
  */
 @Service
 @RequiredArgsConstructor
@@ -34,6 +35,7 @@ public class AlertSummaryServiceImpl implements AlertSummaryService {
     private final CustomerInquiryRepository customerInquiryRepository;
     private final OrderLineRepository orderLineRepository;
     private final AlertWindows alertWindows;
+    private final StockShortageAlerts stockShortageAlerts;
 
     @Override
     public AlertSummaryResponse summary() {
@@ -44,6 +46,7 @@ public class AlertSummaryServiceImpl implements AlertSummaryService {
                 ClaimStatus.closedStatuses(), alertWindows.claimFrom());
         long openInquiriesInWindow = customerInquiryRepository.countOpenForAlerts(
                 InquiryStatus.openStatuses(), alertWindows.inquiryFrom());
+        long stockShortageOrders = stockShortageAlerts.rows().size();
 
         return new AlertSummaryResponse(
                 // 🔴 기존 두 값은 기간 무관이다 — 값이 바뀌면 사이드바 배지가 조용히 달라진다.
@@ -51,6 +54,7 @@ public class AlertSummaryServiceImpl implements AlertSummaryService {
                 customerInquiryRepository.countByStatusIn(InquiryStatus.openStatuses()),
                 orderLineRepository.countPaidOrders(PAID),
                 newOrders,
-                newOrders + openClaimsInWindow + openInquiriesInWindow);
+                stockShortageOrders,
+                newOrders + openClaimsInWindow + openInquiriesInWindow + stockShortageOrders);
     }
 }

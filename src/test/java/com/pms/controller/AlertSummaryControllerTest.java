@@ -29,6 +29,7 @@ class AlertSummaryControllerTest extends BaseIntegrationTest {
                 .andExpect(jsonPath("$.data.unansweredInquiries").exists())
                 .andExpect(jsonPath("$.data.paidOrders").exists())
                 .andExpect(jsonPath("$.data.newOrders").exists())
+                .andExpect(jsonPath("$.data.stockShortageOrders").exists())
                 .andExpect(jsonPath("$.data.todoCount").exists());
     }
 
