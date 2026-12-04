@@ -32,4 +32,11 @@ public class MasterProductComponent {
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "product_id", nullable = false)
     private Product product;
+
+    /**
+     * Unit stock of this component product for an ACTUAL-mode master (FEATURE_2612_03 / D26). null = not entered
+     * (ALWAYS_STOCKED masters). Option stock is computed from it by {@code UnitStockCalculator} only.
+     */
+    @Column(name = "unit_stock")
+    private Integer unitStock;
 }

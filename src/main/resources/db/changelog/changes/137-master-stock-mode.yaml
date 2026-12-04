@@ -1,0 +1,71 @@
+# Master stock mode and unit stock (FEATURE_2612_03 / D16 · D23 · D26 · D51).
+#   137-1 master_product.stock_mode = how the master's stock is kept (ALWAYS_STOCKED | ACTUAL).
+#         D23: existing masters = ALWAYS_STOCKED (the default fills every existing row).
+#         master_product_component.unit_stock = the unit stock of one component product of an ACTUAL master
+#         (D26). NULL = not entered (ALWAYS_STOCKED masters).
+#   137-2 master_unit_shortage — D51: one row = the short units of one order line × component product.
+#         No master column: the master is the one the order line expands to.
+# ⚠️ No true/false column → no MySQL BIT follow-up.
+# ⚠️ No data change here (D23 · D29): the new table starts empty.
+databaseChangeLog:
+
+  - changeSet:
+      id: 137-1-master-stock-mode
+      author: oclyx
+      comment: "FEATURE_2612_03 D16 D26: master_product.stock_mode (ALWAYS_STOCKED | ACTUAL), master_product_component.unit_stock."
+      changes:
+        - addColumn:
+            tableName: master_product
+            columns:
+              - column:
+                  name: stock_mode
+                  type: VARCHAR(20)
+                  defaultValue: ALWAYS_STOCKED
+                  constraints: { nullable: false }
+        - addColumn:
+            tableName: master_product_component
+            columns:
+              - column:
+                  name: unit_stock
+                  type: INT
+      rollback:
+        - dropColumn: { tableName: master_product_component, columnName: unit_stock }
+        - dropColumn: { tableName: master_product, columnName: stock_mode }
+
+  - changeSet:
+      id: 137-2-master-unit-shortage
+      author: oclyx
+      comment: "FEATURE_2612_03 D51: master_unit_shortage (short units per order line and component product)."
+      changes:
+        - createTable:
+            tableName: master_unit_shortage
+            columns:
+              - column: { name: id, type: BIGINT, autoIncrement: true, constraints: { primaryKey: true, nullable: false } }
+              - column: { name: tenant_id, type: BIGINT, constraints: { nullable: false } }
+              - column: { name: order_line_id, type: BIGINT, constraints: { nullable: false } }
+              - column: { name: product_id, type: BIGINT, constraints: { nullable: false } }
+              - column: { name: short_units, type: INT, constraints: { nullable: false } }
+        - addForeignKeyConstraint:
+            constraintName: fk_mus_tenant
+            baseTableName: master_unit_shortage
+            baseColumnNames: tenant_id
+            referencedTableName: tenant
+            referencedColumnNames: id
+        - addForeignKeyConstraint:
+            constraintName: fk_mus_order_line
+            baseTableName: master_unit_shortage
+            baseColumnNames: order_line_id
+            referencedTableName: order_line
+            referencedColumnNames: id
+        - addForeignKeyConstraint:
+            constraintName: fk_mus_product
+            baseTableName: master_unit_shortage
+            baseColumnNames: product_id
+            referencedTableName: products
+            referencedColumnNames: id
+        - addUniqueConstraint:
+            constraintName: uq_mus_line_product
+            tableName: master_unit_shortage
+            columnNames: order_line_id, product_id
+      rollback:
+        - dropTable: { tableName: master_unit_shortage }

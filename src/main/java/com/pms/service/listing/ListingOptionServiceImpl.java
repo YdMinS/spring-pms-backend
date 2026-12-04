@@ -6,6 +6,7 @@ import com.pms.domain.ListingStatus;
 import com.pms.domain.MarketplaceAccount;
 import com.pms.domain.MasterProduct;
 import com.pms.domain.MasterProductOption;
+import com.pms.domain.MasterStockMode;
 import com.pms.domain.Platform;
 import com.pms.domain.PriceChangeReason;
 import com.pms.domain.ProductListing;
@@ -198,6 +199,12 @@ public class ListingOptionServiceImpl implements ListingOptionService {
         for (SetOptionStocksRequest.OptionStock stock : stocks) {
             ProductListingOption option = byId.get(stock.getOptionId());
             Integer requested = stock.getStockQuantity();
+            // FEATURE_2612_03 / R9 · D45: a linked option of an ACTUAL master takes only empty or 0.
+            if (listing.getMasterProduct() != null
+                    && MasterStockMode.ACTUAL == listing.getMasterProduct().getStockMode()
+                    && linkedMaster(option, masterById) != null && requested != null && requested > 0) {
+                throw new IllegalArgumentException("실제 재고 모드 마스터는 판매채널 재고 숫자를 넣을 수 없습니다(품절 · 품절 해제만)");
+            }
             if (requested != null) {
                 // 2609_22/D1: the ceiling comes from the LINKED master option; a channel-only option (D2)
                 // resolves to null → 9999 (D6, unchanged behaviour for an option with no master).

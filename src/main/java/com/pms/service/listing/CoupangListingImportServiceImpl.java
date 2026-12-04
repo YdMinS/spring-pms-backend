@@ -3,6 +3,7 @@ package com.pms.service.listing;
 import com.pms.domain.GeneratedContentSource;
 import com.pms.domain.MarketplaceAccount;
 import com.pms.domain.MasterProduct;
+import com.pms.domain.MasterStockMode;
 import com.pms.domain.MasterProductComponent;
 import com.pms.domain.MasterProductOption;
 import com.pms.domain.MasterProductOptionItem;
@@ -32,6 +33,7 @@ import com.pms.repository.SellerRepository;
 import com.pms.service.ListingAssetService;
 import com.pms.service.coupang.SyncWindow;
 import com.pms.service.lotteon.LotteonNoticeConverter;
+import com.pms.service.masterstock.MasterStockRecalculator;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -99,6 +101,8 @@ public class CoupangListingImportServiceImpl implements CoupangListingImportServ
     private final ListingMarketSyncService listingMarketSyncService;
     /** FEATURE_2611_27: the market-value groups of the imported product. */
     private final ListingMarketValueService listingMarketValueService;
+    /** FEATURE_2612_03 / D45: an ACTUAL master recomputes its option stocks after the import (no push). */
+    private final MasterStockRecalculator masterStockRecalculator;
 
     /**
      * Self proxy: {@code importListing} 은 트랜잭션 밖에서 {@link #importInTransaction} 을 <b>프록시 경유로</b>
@@ -292,7 +296,9 @@ public class CoupangListingImportServiceImpl implements CoupangListingImportServ
                     // start out equal. Without this the cell would look "아직 안 밀림" from its first day.
                     .marketPrice(market.salePrice())
                     .marketPriceAt(LocalDateTime.now(SyncWindow.KST))
-                    .stockQuantity(market.stockQuantity())
+                    // FEATURE_2612_03 / D45: an ACTUAL master's channel option carries no number of its own.
+                    .stockQuantity(ctx.master().getStockMode() == MasterStockMode.ACTUAL
+                            ? null : market.stockQuantity())
                     .platformOptionId(market.vendorItemId())
                     .sellerProductItemId(market.sellerProductItemId())
                     // D20: an id exists ⇒ the market approved it (Coupang vendorItemId · 11st prdStckNo, FEATURE_2611_12 /
@@ -307,6 +313,11 @@ public class CoupangListingImportServiceImpl implements CoupangListingImportServ
                     .categoryAttributes(keepsOwnCategory ? emptyToNull(market.attributes()) : null)
                     .categoryNotices(keepsOwnCategory ? emptyToNull(market.notices()) : null)
                     .build());
+        }
+        // FEATURE_2612_03 / D26: an ACTUAL master's option stocks follow its unit stock (no push — the import never
+        // sends stock).
+        if (ctx.master().getStockMode() == MasterStockMode.ACTUAL) {
+            masterStockRecalculator.writeOptionStocks(ctx.master().getId());
         }
 
         // 마켓에 더 이상 없는 잔여 옵션은 <b>비활성</b>으로 내린다 — 🔴 지우지 않는다(규칙 42 + order_line ·
