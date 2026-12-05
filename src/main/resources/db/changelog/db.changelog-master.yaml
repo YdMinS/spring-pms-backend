@@ -274,3 +274,5 @@ databaseChangeLog:
       file: db/changelog/changes/136-shipment-parcel-carrier-picked-by-hand.yaml
   - include:
       file: db/changelog/changes/137-master-stock-mode.yaml
+  - include:
+      file: db/changelog/changes/138-master-stock-state.yaml

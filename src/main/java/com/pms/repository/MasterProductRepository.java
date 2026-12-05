@@ -1,12 +1,17 @@
 package com.pms.repository;
 
 import com.pms.domain.MasterProduct;
+import com.pms.domain.MasterStockState;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -18,6 +23,15 @@ import java.util.Optional;
  * empty for a cross-tenant id, giving a natural 404 without a manual tenant compare.</p>
  */
 public interface MasterProductRepository extends JpaRepository<MasterProduct, Long> {
+
+    /** Shared by {@link #searchPage} and {@link #countByStockStateMatching} (one search rule). */
+    String KEYWORD_MATCH = "lower(m.name) like lower(concat('%', :keyword, '%')) "
+            + "or exists (select l.id from ProductListing l "
+            + "           where l.masterProduct = m and l.platformProductId = :keyword) "
+            + "or exists (select o.id from ProductListingOption o "
+            + "           where o.productListing.masterProduct = m and o.platformOptionId = :keyword)";
+
+    String STOCK_STATE_MATCH = "(:stockState is null or m.stockState = :stockState)";
 
     /** Tenant-scoped fetch by id. Returns empty for a cross-tenant id (Hibernate @TenantId filter). */
     @Query("select m from MasterProduct m where m.id = :id")
@@ -32,7 +46,8 @@ public interface MasterProductRepository extends JpaRepository<MasterProduct, Lo
     java.util.List<MasterProduct> findScopedByIdIn(@Param("ids") java.util.Collection<Long> ids);
 
     /**
-     * Every master of this tenant, paged. @TenantId auto-filters tenant (HQL-based queries get the filter;
+     * Every master of this tenant, paged — only the given sold-out state when {@code stockState} is not null
+     * (FEATURE_2612_04 / D1). @TenantId auto-filters tenant (HQL-based queries get the filter;
      * only the inherited PK findById is exempt).
      *
      * <p>Written as an explicit JPQL rather than the inherited {@code findAll(Pageable)}: whether @TenantId
@@ -40,8 +55,9 @@ public interface MasterProductRepository extends JpaRepository<MasterProduct, Lo
      *
      * <p>Paged since 110 — the sort comes from the {@link Pageable} the service builds off a whitelist.</p>
      */
-    @Query("select m from MasterProduct m")
-    Page<MasterProduct> findAllScoped(Pageable pageable);
+    @Query("select m from MasterProduct m where "
+            + STOCK_STATE_MATCH)
+    Page<MasterProduct> findAllScoped(@Param("stockState") MasterStockState stockState, Pageable pageable);
 
     /**
      * Masters matched by ONE keyword against three things (FEATURE_2609_60 / D1·D2):
@@ -65,20 +81,48 @@ public interface MasterProductRepository extends JpaRepository<MasterProduct, Lo
      *
      * <p><b>Extension point</b>: another platform's id = one more {@code or exists} here. Nothing above
      * this method (service / controller / front) knows which kind of id the keyword was (D8).</p>
+     *
+     * <p>{@code stockState} narrows the match to one sold-out state (FEATURE_2612_04 / D1); null = every state.</p>
      */
-    @Query(value = "select m from MasterProduct m where "
-            + "lower(m.name) like lower(concat('%', :keyword, '%')) "
-            + "or exists (select l.id from ProductListing l "
-            + "           where l.masterProduct = m and l.platformProductId = :keyword) "
-            + "or exists (select o.id from ProductListingOption o "
-            + "           where o.productListing.masterProduct = m and o.platformOptionId = :keyword)",
-           countQuery = "select count(m) from MasterProduct m where "
-            + "lower(m.name) like lower(concat('%', :keyword, '%')) "
-            + "or exists (select l.id from ProductListing l "
-            + "           where l.masterProduct = m and l.platformProductId = :keyword) "
-            + "or exists (select o.id from ProductListingOption o "
-            + "           where o.productListing.masterProduct = m and o.platformOptionId = :keyword)")
-    Page<MasterProduct> searchPage(@Param("keyword") String keyword, Pageable pageable);
+    @Query(value = "select m from MasterProduct m where ("
+            + KEYWORD_MATCH + ") and "
+            + STOCK_STATE_MATCH,
+           countQuery = "select count(m) from MasterProduct m where ("
+            + KEYWORD_MATCH + ") and "
+            + STOCK_STATE_MATCH)
+    Page<MasterProduct> searchPage(@Param("keyword") String keyword, @Param("stockState") MasterStockState stockState,
+                                   Pageable pageable);
+
+    /** Master count per sold-out state of this tenant (FEATURE_2612_04 / D13). Row = {@code [MasterStockState, Long]}. */
+    @Query("select m.stockState, count(m) from MasterProduct m group by m.stockState")
+    List<Object[]> countByStockState();
+
+    /**
+     * Master count per sold-out state among the masters {@link #searchPage} matches for {@code keyword}
+     * (FEATURE_2612_04 / D13). Row = {@code [MasterStockState, Long]}.
+     */
+    @Query("select m.stockState, count(m) from MasterProduct m where ("
+            + KEYWORD_MATCH + ") group by m.stockState")
+    List<Object[]> countByStockStateMatching(@Param("keyword") String keyword);
+
+    /**
+     * Scalar read — always hits the DB, never the persistence context (FEATURE_2612_04 / R6).
+     * Row = {@code [Long id, MasterStockState state]}; another tenant's ids give no row (same @TenantId filter as
+     * {@link #findScopedByIdIn}).
+     */
+    @Query("select m.id, m.stockState from MasterProduct m where m.id in :ids")
+    List<Object[]> findStockStatesByIdIn(@Param("ids") Collection<Long> ids);
+
+    /**
+     * The only write of {@code stock_state} (FEATURE_2612_04 / R2). Native — no tenant filter: pass ids from
+     * tenant-scoped reads only.
+     *
+     * @param state {@code MasterStockState.name()}
+     */
+    @Transactional
+    @Modifying(flushAutomatically = true)
+    @Query(value = "UPDATE master_product SET stock_state = :state WHERE id = :id", nativeQuery = true)
+    int updateStockState(@Param("id") Long id, @Param("state") String state);
 
     /**
      * Number of masters of <b>every tenant</b> whose standard category is {@code categoryId} (FEATURE_2610_05 / D33).

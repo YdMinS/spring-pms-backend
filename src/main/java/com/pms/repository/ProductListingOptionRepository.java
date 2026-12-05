@@ -28,6 +28,14 @@ public interface ProductListingOptionRepository extends JpaRepository<ProductLis
     List<ProductListingOption> findByProductListingId(Long productListingId);
 
     /**
+     * Scalar read of the active option stocks of one listing — always hits the DB, never the persistence context
+     * (FEATURE_2612_04 / R6 · D23).
+     */
+    @Query("select o.stockQuantity from ProductListingOption o "
+            + "where o.productListing.id = :listingId and o.active = true")
+    List<Integer> findActiveStocksByListingId(@Param("listingId") Long listingId);
+
+    /**
      * Batch-fetch options for several listings at once (coverage matrix selling-price lookup, N+1 guard).
      *
      * @param productListingIds IDs of the parent ProductListings

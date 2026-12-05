@@ -1,0 +1,37 @@
+# Master sold-out state (FEATURE_2612_04 / D15 · D21).
+#   138-1 master_product.stock_state = sold-out state of the master's option stocks (IN_STOCK | PARTIAL | SOLD_OUT).
+#         D2: IN_STOCK = no option at 0 · PARTIAL = some options at 0 and some not (empty counts as not 0)
+#         · SOLD_OUT = every option at 0. D9: a master without options = IN_STOCK.
+# ⚠️ No true/false column → no MySQL BIT follow-up.
+# ⚠️ Fills every existing master from its option stocks; nothing is sent to a market (D21).
+databaseChangeLog:
+
+  - changeSet:
+      id: 138-1-master-stock-state
+      author: oclyx
+      comment: "FEATURE_2612_04 D21: master_product.stock_state (IN_STOCK | PARTIAL | SOLD_OUT), filled from the option stocks."
+      changes:
+        - addColumn:
+            tableName: master_product
+            columns:
+              - column:
+                  name: stock_state
+                  type: VARCHAR(20)
+                  defaultValue: IN_STOCK
+                  constraints: { nullable: false }
+        # Correlated subqueries, not a JOIN UPDATE: portable across MySQL and H2 (MODE=MySQL).
+        - sql:
+            sql: >-
+              UPDATE master_product SET stock_state = CASE
+                WHEN (SELECT COUNT(*) FROM master_product_option o
+                       WHERE o.master_product_id = master_product.id AND o.stock_quantity = 0) = 0
+                  THEN 'IN_STOCK'
+                WHEN (SELECT COUNT(*) FROM master_product_option o
+                       WHERE o.master_product_id = master_product.id AND o.stock_quantity = 0)
+                   = (SELECT COUNT(*) FROM master_product_option o
+                       WHERE o.master_product_id = master_product.id)
+                  THEN 'SOLD_OUT'
+                ELSE 'PARTIAL'
+              END
+      rollback:
+        - dropColumn: { tableName: master_product, columnName: stock_state }

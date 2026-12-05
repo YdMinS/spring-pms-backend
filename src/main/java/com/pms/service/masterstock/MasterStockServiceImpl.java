@@ -332,10 +332,15 @@ public class MasterStockServiceImpl implements MasterStockService {
 
     /** Sets the master options picked by {@code which} to {@code value} (only the ones that differ are saved). */
     private void writeOptions(Long masterId, Predicate<MasterProductOption> which, Integer value) {
+        int saved = 0;
         for (MasterProductOption option : optionRepository.findByMasterProductId(masterId)) {
             if (which.test(option) && !Objects.equals(option.getStockQuantity(), value)) {
                 optionRepository.save(option.toBuilder().stockQuantity(value).build());
+                saved++;
             }
+        }
+        if (saved > 0) {
+            masterStockRecalculator.writeStockState(masterId);
         }
     }
 

@@ -1,5 +1,6 @@
 package com.pms.dto.request;
 
+import com.pms.domain.MasterStockState;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
@@ -36,4 +37,7 @@ public class MasterProductQuery {
      * (FEATURE_2609_60). Null/blank → no search condition (service).
      */
     private String search;
+
+    /** Sold-out tab (FEATURE_2612_04 / D1). Null = every state (「전체」). */
+    private MasterStockState stockState;
 }
