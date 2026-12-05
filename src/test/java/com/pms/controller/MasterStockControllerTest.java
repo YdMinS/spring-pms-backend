@@ -5,6 +5,7 @@ import com.pms.domain.MasterStockMode;
 import com.pms.dto.response.MasterStockBatchResponse;
 import com.pms.dto.response.MasterStockResult;
 import com.pms.dto.response.MasterUnitStockResponse;
+import com.pms.exception.MasterStockStateChangedException;
 import com.pms.service.masterstock.MasterStockService;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.mock.mockito.MockBean;
@@ -77,6 +78,17 @@ public class MasterStockControllerTest extends BaseIntegrationTest {
                 .header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("SUCCESS"));
+    }
+
+    @Test
+    public void testReleaseSoldOutReturnsConflictWhenStateChanged() throws Exception {
+        given(masterStockService.release(any())).willThrow(new MasterStockStateChangedException());
+
+        mockMvc.perform(post("/api/admin/master-products/sold-out/release").contentType(MediaType.APPLICATION_JSON).content("{\"masterIds\":[1]}")
+                .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.status").value("FAILURE"))
+                .andExpect(jsonPath("$.message").value("그 사이 품절 상태가 바뀐 마스터가 있어 아무것도 바꾸지 않았습니다. 새로 불러온 뒤 다시 골라 주세요."));
     }
 
     @Test

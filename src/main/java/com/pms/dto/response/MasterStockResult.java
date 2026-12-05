@@ -9,7 +9,7 @@ import java.util.List;
  * The result of one master's stock change (FEATURE_2612_03 / D13): what the market took, what was saved only, what was
  * refused (saved anyway, D9).
  *
- * @param notice why the master was skipped (null = not skipped)
+ * @param notice always null since FEATURE_2612_04 / D10 (kept so the response shape stays)
  */
 public record MasterStockResult(Long masterId, String masterName, String notice, int pushedCount, int savedOnlyCount,
                                 int failedCount, List<MasterStockFailure> failures) {

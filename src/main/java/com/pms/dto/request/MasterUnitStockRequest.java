@@ -10,7 +10,7 @@ import lombok.NoArgsConstructor;
 
 import java.util.List;
 
-/** Unit stock save of an ACTUAL master (FEATURE_2612_03 / E4 · R6). */
+/** Unit stock save (FEATURE_2612_03 / E4 · R6); with release an ALWAYS_STOCKED master becomes ACTUAL (FEATURE_2612_04 / D14). */
 @Getter
 @NoArgsConstructor
 @AllArgsConstructor
@@ -23,6 +23,6 @@ public class MasterUnitStockRequest {
     @Schema(description = "Every component product, once each")
     private List<MasterUnitInput> units;
 
-    @Schema(description = "true = master-level sold-out release (channel zeros are cleared)", example = "false")
+    @Schema(description = "true = master-level sold-out release (channel zeros are cleared; an ALWAYS_STOCKED master becomes ACTUAL)", example = "false")
     private boolean release;
 }
