@@ -15,6 +15,7 @@ import com.pms.domain.MasterProductComponent;
 import com.pms.domain.MasterProductImage;
 import com.pms.domain.MasterProductOption;
 import com.pms.domain.MasterProductOptionItem;
+import com.pms.domain.MasterStockState;
 import com.pms.domain.Product;
 import com.pms.domain.ProductListing;
 import com.pms.domain.ProductListingOption;
@@ -363,6 +364,49 @@ class MasterProductControllerTest extends BaseIntegrationTest {
         mockMvc.perform(get(PATH).param("sort", "hack,desc")
                         .header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isBadRequest());
+    }
+
+    // ------------------------------------------------------------- sold-out tabs (FEATURE_2612_04)
+
+    @Test
+    void stockStateCounts_noToken_returns401() throws Exception {
+        mockMvc.perform(get(PATH + "/stock-state-counts"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void stockStateCounts_userToken_returns403() throws Exception {
+        mockMvc.perform(get(PATH + "/stock-state-counts")
+                        .header("Authorization", "Bearer " + userToken))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void stockStateCounts_adminToken_countsBySearch() throws Exception {
+        masterProductRepository.save(MasterProduct.builder()
+                .name("탭개수품절").active(true).stockState(MasterStockState.SOLD_OUT).build());
+
+        mockMvc.perform(get(PATH + "/stock-state-counts").param("search", "탭개수품절")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.all").value(1))
+                .andExpect(jsonPath("$.data.inStock").value(0))
+                .andExpect(jsonPath("$.data.partial").value(0))
+                .andExpect(jsonPath("$.data.soldOut").value(1));
+    }
+
+    @Test
+    void list_stockStateFilter_returnsOnlyThatState() throws Exception {
+        masterProductRepository.save(MasterProduct.builder()
+                .name("탭필터품절").active(true).stockState(MasterStockState.SOLD_OUT).build());
+        masterProductRepository.save(MasterProduct.builder()
+                .name("탭필터판매").active(true).stockState(MasterStockState.IN_STOCK).build());
+
+        mockMvc.perform(get(PATH).param("search", "탭필터").param("stockState", "SOLD_OUT")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content.length()").value(1))
+                .andExpect(jsonPath("$.data.content[0].name").value("탭필터품절"));
     }
 
     // ------------------------------------------------------------- create master authority

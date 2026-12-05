@@ -11,6 +11,7 @@ import com.pms.domain.MasterProduct;
 import com.pms.domain.MasterProductComponent;
 import com.pms.domain.MasterProductOption;
 import com.pms.domain.MasterProductOptionItem;
+import com.pms.domain.MasterStockState;
 import com.pms.domain.OptionApprovalStatus;
 import com.pms.domain.Package;
 import com.pms.domain.Platform;
@@ -30,6 +31,7 @@ import com.pms.dto.response.ListingMatrixResponse;
 import com.pms.dto.response.MasterCategoryResponse;
 import com.pms.dto.response.MasterOptionResponse;
 import com.pms.dto.response.MasterProductResponse;
+import com.pms.dto.response.MasterStockStateCountsResponse;
 import com.pms.exception.ResourceNotFoundException;
 import com.pms.exception.ValidationException;
 import com.pms.repository.CarrierRateRepository;
@@ -81,6 +83,7 @@ import static org.springframework.data.domain.Sort.Direction.DESC;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
@@ -431,21 +434,21 @@ class MasterProductServiceTest {
 
         service.getMasterProducts(query);
 
-        verify(masterProductRepository).findAllScoped(any(Pageable.class));
-        verify(masterProductRepository, never()).searchPage(any(), any());
+        verify(masterProductRepository).findAllScoped(isNull(), any(Pageable.class));
+        verify(masterProductRepository, never()).searchPage(any(), any(), any());
     }
 
     @Test
     void list_searchTrimmedAndDelegated() {
-        given(masterProductRepository.searchPage(eq("커피"), any(Pageable.class)))
+        given(masterProductRepository.searchPage(eq("커피"), isNull(), any(Pageable.class)))
                 .willReturn(new PageImpl<>(List.of(), PageRequest.of(0, 25), 0));
         MasterProductQuery query = new MasterProductQuery();
         query.setSearch(" 커피 ");
 
         service.getMasterProducts(query);
 
-        verify(masterProductRepository).searchPage(eq("커피"), any(Pageable.class));
-        verify(masterProductRepository, never()).findAllScoped(any(Pageable.class));
+        verify(masterProductRepository).searchPage(eq("커피"), isNull(), any(Pageable.class));
+        verify(masterProductRepository, never()).findAllScoped(isNull(), any(Pageable.class));
     }
 
     @Test
@@ -469,8 +472,8 @@ class MasterProductServiceTest {
         assertThatThrownBy(() -> service.getMasterProducts(query))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("정렬 키가 올바르지 않습니다");
-        verify(masterProductRepository, never()).findAllScoped(any(Pageable.class));
-        verify(masterProductRepository, never()).searchPage(any(), any());
+        verify(masterProductRepository, never()).findAllScoped(isNull(), any(Pageable.class));
+        verify(masterProductRepository, never()).searchPage(any(), any(), any());
     }
 
     @Test
@@ -485,8 +488,48 @@ class MasterProductServiceTest {
         service.getMasterProducts(oversized);
 
         ArgumentCaptor<Pageable> captor = ArgumentCaptor.forClass(Pageable.class);
-        verify(masterProductRepository, times(2)).findAllScoped(captor.capture());
+        verify(masterProductRepository, times(2)).findAllScoped(isNull(), captor.capture());
         assertThat(captor.getAllValues()).extracting(Pageable::getPageSize).containsExactly(25, 100);
+    }
+
+    @Test
+    void list_stockStatePassedToTheQuery() {
+        given(masterProductRepository.findAllScoped(eq(MasterStockState.SOLD_OUT), any(Pageable.class)))
+                .willReturn(new PageImpl<>(List.of(), PageRequest.of(0, 25), 0));
+        MasterProductQuery query = new MasterProductQuery();
+        query.setStockState(MasterStockState.SOLD_OUT);
+
+        service.getMasterProducts(query);
+
+        verify(masterProductRepository).findAllScoped(eq(MasterStockState.SOLD_OUT), any(Pageable.class));
+    }
+
+    @Test
+    void getStockStateCounts_blankSearchCountsEverything() {
+        given(masterProductRepository.countByStockState()).willReturn(List.of(
+                new Object[] {MasterStockState.IN_STOCK, 2L},
+                new Object[] {MasterStockState.SOLD_OUT, 1L}));
+
+        MasterStockStateCountsResponse counts = service.getStockStateCounts(" ");
+
+        assertThat(counts.all()).isEqualTo(3);
+        assertThat(counts.inStock()).isEqualTo(2);
+        assertThat(counts.partial()).isZero();
+        assertThat(counts.soldOut()).isEqualTo(1);
+        verify(masterProductRepository, never()).countByStockStateMatching(any());
+    }
+
+    @Test
+    void getStockStateCounts_searchTrimmedAndDelegated() {
+        given(masterProductRepository.countByStockStateMatching("커피"))
+                .willReturn(List.<Object[]>of(new Object[] {MasterStockState.PARTIAL, 4L}));
+
+        MasterStockStateCountsResponse counts = service.getStockStateCounts(" 커피 ");
+
+        assertThat(counts.all()).isEqualTo(4);
+        assertThat(counts.inStock()).isZero();
+        assertThat(counts.partial()).isEqualTo(4);
+        assertThat(counts.soldOut()).isZero();
     }
 
     @Test
@@ -684,6 +727,7 @@ class MasterProductServiceTest {
         verify(optionRepository, times(1)).save(any());
         verify(optionItemRepository, times(2)).save(any());
         assertThat(response.getOptions()).hasSize(1);
+        verify(masterStockRecalculator).writeStockState(5L);
     }
 
     @Test
@@ -954,6 +998,7 @@ class MasterProductServiceTest {
         verify(optionItemRepository, times(2)).save(captor.capture());
         assertThat(captor.getAllValues().stream().map(it -> it.getProduct().getId()))
                 .containsExactlyInAnyOrder(1L, 2L);
+        verify(masterStockRecalculator).writeStockState(1L);
     }
 
     @Test
@@ -1596,14 +1641,14 @@ class MasterProductServiceTest {
 
     /** Stubs the paged master query with a real {@link PageImpl} so {@code Page.map} works. */
     private void givenPage(MasterProduct... masters) {
-        given(masterProductRepository.findAllScoped(any(Pageable.class))).willReturn(
+        given(masterProductRepository.findAllScoped(isNull(), any(Pageable.class))).willReturn(
                 new PageImpl<>(List.of(masters), PageRequest.of(0, 25), masters.length));
     }
 
     /** The {@link Pageable} the service built from the (normalised) query. */
     private Pageable captureListPageable() {
         ArgumentCaptor<Pageable> captor = ArgumentCaptor.forClass(Pageable.class);
-        verify(masterProductRepository).findAllScoped(captor.capture());
+        verify(masterProductRepository).findAllScoped(isNull(), captor.capture());
         return captor.getValue();
     }
 
@@ -1741,6 +1786,7 @@ class MasterProductServiceTest {
 
         verify(optionItemRepository).deleteByOptionId(10L);
         verify(optionRepository).delete(any());
+        verify(masterStockRecalculator).writeStockState(1L);
     }
 
     // --- name uniqueness ----------------------------------------------------
@@ -2536,6 +2582,7 @@ class MasterProductServiceTest {
         ArgumentCaptor<MasterProductOption> captor = ArgumentCaptor.forClass(MasterProductOption.class);
         verify(optionRepository, times(2)).save(captor.capture());
         assertThat(captor.getAllValues().get(1).getStockQuantity()).isNull();
+        verify(masterStockRecalculator, times(2)).writeStockState(1L);
     }
 
     // (13) The detail response's inline option mapper must carry the stock — otherwise the option editor has
@@ -2621,6 +2668,7 @@ class MasterProductServiceTest {
         // 🔴 2609_64/D12: regeneration is the controller's job, after this transaction commits — calling it
         // here would block on the rows just written and rebuild assets from the OLD composition.
         verify(masterPropagationService, never()).propagate(any());
+        verify(masterStockRecalculator).writeStockState(1L);
     }
 
     // (2) 2609_74/D4: renaming a locked option is allowed here too — only the delete guard stays.

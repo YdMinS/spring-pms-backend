@@ -319,6 +319,7 @@ public class CoupangListingImportServiceImpl implements CoupangListingImportServ
         if (ctx.master().getStockMode() == MasterStockMode.ACTUAL) {
             masterStockRecalculator.writeOptionStocks(ctx.master().getId());
         }
+        masterStockRecalculator.writeStockState(ctx.master().getId());
 
         // 마켓에 더 이상 없는 잔여 옵션은 <b>비활성</b>으로 내린다 — 🔴 지우지 않는다(규칙 42 + order_line ·
         // settlement_line · price_change_log FK). 이 행들의 masterProductOption 은 연결 해제 때 이미 null 이라

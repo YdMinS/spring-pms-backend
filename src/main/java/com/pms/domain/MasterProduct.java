@@ -161,4 +161,14 @@ public class MasterProduct extends BaseEntity {
     @Column(name = "stock_mode", nullable = false, length = 20)
     @Builder.Default
     private MasterStockMode stockMode = MasterStockMode.ALWAYS_STOCKED;
+
+    /**
+     * Sold-out state of the option stocks (FEATURE_2612_04 / D15 · R1). Written only by
+     * {@code MasterProductRepository.updateStockState} — {@code updatable = false} keeps a merged detached master
+     * from writing an old value back (R2).
+     */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "stock_state", nullable = false, length = 20, updatable = false)
+    @Builder.Default
+    private MasterStockState stockState = MasterStockState.IN_STOCK;
 }

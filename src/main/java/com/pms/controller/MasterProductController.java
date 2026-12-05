@@ -31,6 +31,7 @@ import com.pms.dto.response.MasterProductByAnyComponentResponse;
 import com.pms.dto.response.MasterProductByComponentsResponse;
 import com.pms.dto.response.MasterProductImageResponse;
 import com.pms.dto.response.MasterProductResponse;
+import com.pms.dto.response.MasterStockStateCountsResponse;
 import com.pms.dto.response.ShippingForceApplyResponse;
 import com.pms.service.CategoryMetaService;
 import com.pms.service.MasterPlatformCategoryService;
@@ -85,12 +86,22 @@ public class MasterProductController {
     @Operation(summary = "List master products",
             description = "활성 마스터 목록(페이징). page(0-indexed, 기본 0) / size(기본 25, 최대 100으로 clamp) / "
                     + "sort(`필드,방향` — 허용 필드: createdAt, 기본 `createdAt,desc`, 허용 외 필드는 400) / "
-                    + "search(마스터 이름 부분일치·대소문자 무시 / 상품 ID·옵션 ID 완전일치). 응답 data 는 Page 객체 "
+                    + "search(마스터 이름 부분일치·대소문자 무시 / 상품 ID·옵션 ID 완전일치) / stockState(IN_STOCK · PARTIAL · SOLD_OUT, 없으면 전체). 응답 data 는 Page 객체 "
                     + "(content/totalElements/totalPages/number/size).")
     @SecurityRequirement(name = "bearerAuth")
     public ResponseEntity<ResponseDTO<Page<MasterProductResponse>>> getMasterProducts(
             @ParameterObject @ModelAttribute MasterProductQuery query) {
         return ResponseEntity.ok(ResponseDTO.success(masterProductService.getMasterProducts(query)));
+    }
+
+    /** Tab counts of the master list (FEATURE_2612_04 / D13 · R4). Literal path — beats {@code /{id}}. */
+    @GetMapping("/stock-state-counts")
+    @Operation(summary = "Count master products per sold-out state",
+            description = "탭 4개의 마스터 수. search 는 목록과 같은 검색어(없으면 전체).")
+    @SecurityRequirement(name = "bearerAuth")
+    public ResponseEntity<ResponseDTO<MasterStockStateCountsResponse>> getStockStateCounts(
+            @RequestParam(value = "search", required = false) String search) {
+        return ResponseEntity.ok(ResponseDTO.success(masterProductService.getStockStateCounts(search)));
     }
 
     /**
