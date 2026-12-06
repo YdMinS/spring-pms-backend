@@ -5,6 +5,7 @@ import com.pms.domain.MasterProductComponent;
 import com.pms.domain.MasterProductOption;
 import com.pms.domain.MasterProductOptionItem;
 import com.pms.domain.MasterStockMode;
+import com.pms.domain.MasterStockState;
 import com.pms.domain.Product;
 import com.pms.repository.MasterProductComponentRepository;
 import com.pms.repository.MasterProductOptionItemRepository;
@@ -87,6 +88,7 @@ class MasterStockRecalculatorTest {
         verify(optionRepository).save(captor.capture());
         assertThat(captor.getValue().getId()).isEqualTo(101L);
         assertThat(captor.getValue().getStockQuantity()).isEqualTo(2);
+        verify(masterProductRepository).updateStockState(1L, "IN_STOCK");
     }
 
     @Test
@@ -95,6 +97,26 @@ class MasterStockRecalculatorTest {
 
         assertThat(recalculator.writeOptionStocks(1L)).isZero();
         verify(optionRepository, never()).save(any());
+        verify(masterProductRepository, never()).updateStockState(any(), any());
+    }
+
+    @Test
+    void testWriteStockStateWritesTheComputedState() {
+        MasterProduct master = master(MasterStockMode.ALWAYS_STOCKED);
+        given(optionRepository.findByMasterProductId(1L)).willReturn(List.of(
+                MasterProductOption.builder().id(100L).masterProduct(master).name("1개").stockQuantity(0).build(),
+                MasterProductOption.builder().id(101L).masterProduct(master).name("2개").stockQuantity(0).build()));
+
+        assertThat(recalculator.writeStockState(1L)).isEqualTo(MasterStockState.SOLD_OUT);
+        verify(masterProductRepository).updateStockState(1L, "SOLD_OUT");
+    }
+
+    @Test
+    void testWriteStockStateWithoutOptionsWritesInStock() {
+        given(optionRepository.findByMasterProductId(1L)).willReturn(List.of());
+
+        assertThat(recalculator.writeStockState(1L)).isEqualTo(MasterStockState.IN_STOCK);
+        verify(masterProductRepository).updateStockState(1L, "IN_STOCK");
     }
 
     @Test

@@ -393,6 +393,7 @@ class CoupangListingImportServiceTest {
         verify(masterProductOptionItemRepository, times(2)).save(any());
         // Intended: the new master option is propagated to this master's OTHER cells.
         verify(masterOptionChannelSync).onOptionCreated(eq(MASTER_ID), any());
+        verify(masterStockRecalculator).writeStockState(MASTER_ID);
     }
 
     @Test

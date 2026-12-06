@@ -5,6 +5,7 @@ import com.pms.domain.MasterProductComponent;
 import com.pms.domain.MasterProductOption;
 import com.pms.domain.MasterProductOptionItem;
 import com.pms.domain.MasterStockMode;
+import com.pms.domain.MasterStockState;
 import com.pms.repository.MasterProductComponentRepository;
 import com.pms.repository.MasterProductOptionItemRepository;
 import com.pms.repository.MasterProductOptionRepository;
@@ -83,9 +84,23 @@ public class MasterStockRecalculator {
 
     /** R2: the master has at least one option and every option stock is 0. */
     public boolean isSoldOut(Long masterId) {
-        List<MasterProductOption> options = optionRepository.findByMasterProductId(masterId);
-        return !options.isEmpty()
-                && options.stream().allMatch(option -> Integer.valueOf(0).equals(option.getStockQuantity()));
+        return MasterStockState.of(optionStocks(masterId)) == MasterStockState.SOLD_OUT;
+    }
+
+    /**
+     * FEATURE_2612_04 / D22 · R3: rewrites the master's sold-out state from its option stocks. Joins the caller's
+     * transaction.
+     */
+    public MasterStockState writeStockState(Long masterId) {
+        MasterStockState state = MasterStockState.of(optionStocks(masterId));
+        masterProductRepository.updateStockState(masterId, state.name());
+        return state;
+    }
+
+    private List<Integer> optionStocks(Long masterId) {
+        return optionRepository.findByMasterProductId(masterId).stream()
+                .map(MasterProductOption::getStockQuantity)
+                .toList();
     }
 
     /** Market value of every active channel option of the master, by listing id → option id. */
@@ -124,6 +139,9 @@ public class MasterStockRecalculator {
             MasterChannelStocks.clampChannelStocks(productListingRepository, productListingOptionRepository,
                     masterId, updated);
             saved++;
+        }
+        if (saved > 0) {
+            writeStockState(masterId);
         }
         return saved;
     }

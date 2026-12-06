@@ -10,6 +10,7 @@ import com.pms.domain.MasterProductComponent;
 import com.pms.domain.MasterProductOption;
 import com.pms.domain.MasterProductOptionItem;
 import com.pms.domain.MasterStockMode;
+import com.pms.domain.MasterStockState;
 import com.pms.domain.OptionApprovalStatus;
 import com.pms.domain.Package;
 import com.pms.domain.Platform;
@@ -36,6 +37,7 @@ import com.pms.dto.response.MasterOptionResponse;
 import com.pms.dto.response.MasterProductByAnyComponentResponse;
 import com.pms.dto.response.MasterProductByComponentsResponse;
 import com.pms.dto.response.MasterProductResponse;
+import com.pms.dto.response.MasterStockStateCountsResponse;
 import com.pms.exception.ValidationException;
 import com.pms.exception.ResourceNotFoundException;
 import com.pms.repository.CarrierRateRepository;
@@ -89,6 +91,7 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -180,9 +183,11 @@ public class MasterProductServiceImpl implements MasterProductService {
                 Math.max(query.getPage(), 0), normalizeSize(query.getSize()), parseSort(query.getSort()));
         String keyword = query.getSearch() == null ? null : query.getSearch().trim();
 
+        MasterStockState stockState = query.getStockState();
+
         Page<MasterProduct> masters = (keyword == null || keyword.isEmpty())
-                ? masterProductRepository.findAllScoped(pageable)
-                : masterProductRepository.searchPage(keyword, pageable);
+                ? masterProductRepository.findAllScoped(stockState, pageable)
+                : masterProductRepository.searchPage(keyword, stockState, pageable);
         // Overlay + lock judgement run on the PAGE CONTENT only — never load everything and sub-list.
         List<Long> ids = masters.getContent().stream().map(MasterProduct::getId).toList();
         // Resolve the list cover from the __source__ mapping (37) in one batch query. Priority mirrors
@@ -233,6 +238,22 @@ public class MasterProductServiceImpl implements MasterProductService {
                 ? Sort.Direction.ASC
                 : Sort.Direction.DESC;
         return Sort.by(direction, field).and(Sort.by(direction, "id"));
+    }
+
+    @Override
+    public MasterStockStateCountsResponse getStockStateCounts(String search) {
+        String keyword = search == null ? null : search.trim();
+        List<Object[]> rows = (keyword == null || keyword.isEmpty())
+                ? masterProductRepository.countByStockState()
+                : masterProductRepository.countByStockStateMatching(keyword);
+        Map<MasterStockState, Long> counts = new EnumMap<>(MasterStockState.class);
+        for (Object[] row : rows) {
+            counts.put((MasterStockState) row[0], (Long) row[1]);
+        }
+        long inStock = counts.getOrDefault(MasterStockState.IN_STOCK, 0L);
+        long partial = counts.getOrDefault(MasterStockState.PARTIAL, 0L);
+        long soldOut = counts.getOrDefault(MasterStockState.SOLD_OUT, 0L);
+        return new MasterStockStateCountsResponse(inStock + partial + soldOut, inStock, partial, soldOut);
     }
 
     @Override
@@ -810,6 +831,7 @@ public class MasterProductServiceImpl implements MasterProductService {
         for (MasterOptionRequest option : options) {
             persistOption(saved, option, componentIds);
         }
+        masterStockRecalculator.writeStockState(saved.getId());
         return mapToResponse(saved);
     }
 
@@ -1028,6 +1050,8 @@ public class MasterProductServiceImpl implements MasterProductService {
             masterOptionChannelSync.onOptionCreated(id, created);
         }
 
+        masterStockRecalculator.writeStockState(id);
+
         // 🔴 masterPropagationService.propagate(id) is deliberately NOT called here (2609_64/D12): this method
         // just wrote three kinds of cell row (BOM, option price, needsMarketSync) and propagateOne runs
         // REQUIRES_NEW per cell — it would block on our uncommitted locks and read the pre-change composition.
@@ -1224,6 +1248,7 @@ public class MasterProductServiceImpl implements MasterProductService {
         // (switched off there; see MasterOptionChannelSync). Same transaction, so a failed sync rolls the
         // option back rather than leaving the channels behind.
         masterOptionChannelSync.onOptionCreated(masterId, option);
+        masterStockRecalculator.writeStockState(masterId);
         // A brand-new option can never be on the market, but run the same judgement rather than hard-coding
         // false — one rule, one code path.
         Set<Long> lockedOptionIds = marketLockedOptionIds(List.of(masterId)).getOrDefault(masterId, Set.of());
@@ -1310,6 +1335,7 @@ public class MasterProductServiceImpl implements MasterProductService {
                         ? Integer.valueOf(UnitStockCalculator.optionStock(masterStockRecalculator.unitsByProduct(masterId), vector))
                         : request.getStockQuantity())
                 .build());
+        masterStockRecalculator.writeStockState(masterId);
 
         resyncChannels(masterId, updated, oldName, renamed, quantitiesChanged);
         // 102/D5: channel stock may not exceed the master's — lowering the master pulls the channels above it
@@ -1363,6 +1389,7 @@ public class MasterProductServiceImpl implements MasterProductService {
 
         optionItemRepository.deleteByOptionId(optionId);
         optionRepository.delete(option);
+        masterStockRecalculator.writeStockState(masterId);
     }
 
     @Override

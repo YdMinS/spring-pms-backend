@@ -15,6 +15,7 @@ import com.pms.dto.response.MasterCategoryResponse;
 import com.pms.dto.response.MasterChannelOptionsResponse;
 import com.pms.dto.response.MasterOptionResponse;
 import com.pms.dto.response.MasterProductResponse;
+import com.pms.dto.response.MasterStockStateCountsResponse;
 import org.springframework.data.domain.Page;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -57,6 +58,9 @@ public interface MasterProductService {
      * @throws IllegalArgumentException if the sort field is not whitelisted
      */
     Page<MasterProductResponse> getMasterProducts(MasterProductQuery query);
+
+    /** FEATURE_2612_04 / D13: master count per sold-out state; a blank search counts every master. */
+    MasterStockStateCountsResponse getStockStateCounts(String search);
 
     MasterProductResponse getMasterProduct(Long id);
 

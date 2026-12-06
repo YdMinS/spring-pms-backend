@@ -4,6 +4,7 @@ import com.pms.domain.MasterProduct;
 import com.pms.domain.MasterProductComponent;
 import com.pms.domain.MasterProductOption;
 import com.pms.domain.MasterStockMode;
+import com.pms.domain.MasterStockState;
 import com.pms.domain.ProductListing;
 import com.pms.domain.ProductListingOption;
 import com.pms.dto.request.MasterChannelReleaseRequest;
@@ -15,6 +16,7 @@ import com.pms.dto.response.MasterStockResult;
 import com.pms.dto.response.MasterUnitStockLine;
 import com.pms.dto.response.MasterUnitStockResponse;
 import com.pms.dto.response.StockBalanceView;
+import com.pms.exception.MasterStockStateChangedException;
 import com.pms.exception.ResourceNotFoundException;
 import com.pms.repository.MasterProductComponentRepository;
 import com.pms.repository.MasterProductOptionRepository;
@@ -33,6 +35,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -47,7 +50,7 @@ import java.util.stream.Collectors;
 /**
  * Master stock endpoints (FEATURE_2612_03 / E1~E6 · PLAN §3-5 · R3~R8 · R15 · R17).
  *
- * <p>Common flow: validate (no writes) → {@code transactionTemplate.execute}(lock → save → targets) → after the commit
+ * <p>Common flow: validate (no writes) → {@code transactionTemplate.execute}(lock → a release re-reads the sold-out state with a scalar query (never the persistence context) and checks it, 409 when it moved (FEATURE_2612_04 / D20 · R6) → save → targets) → after the commit
  * {@link ChannelStockPushService#push} per master (only when something moved) → {@link MasterStockResult}. Shortage
  * records are neither read nor written here (D50); the stock ledger is read only (R16).</p>
  */
@@ -60,7 +63,6 @@ public class MasterStockServiceImpl implements MasterStockService {
     private static final String NOT_ACTUAL = "실제 재고 모드 마스터만 낱개 재고를 넣을 수 있습니다";
     private static final String UNITS_MISMATCH = "구성상품마다 낱개 재고를 넣어야 합니다";
     private static final String SAME_MODE = "이미 그 재고 관리 방식입니다";
-    private static final String NEEDS_UNITS = "실제 재고를 입력해야 합니다";
 
     private final MasterProductRepository masterProductRepository;
     private final MasterProductComponentRepository componentRepository;
@@ -110,22 +112,25 @@ public class MasterStockServiceImpl implements MasterStockService {
         List<MasterProduct> masters = requireScopedMasters(masterIds);
         Map<Long, Map<Long, Map<Long, Integer>>> before = snapshots(masters);
         Map<Long, Map<Long, List<Long>>> targets = transactionTemplate.execute(status -> {
+            masters.stream()
+                    .sorted((a, b) -> a.getId().compareTo(b.getId()))
+                    .forEach(master -> masterStockRecalculator.lockComponents(master.getId()));
+            requireMasterSoldOut(masters.stream().map(MasterProduct::getId).toList());
             Map<Long, Map<Long, List<Long>>> moved = new LinkedHashMap<>();
             for (MasterProduct master : masters) {
-                if (master.getStockMode() == MasterStockMode.ACTUAL) {
-                    continue;   // R5: an ACTUAL master needs unit stock — skipped with a notice
-                }
                 Long id = master.getId();
                 writeOptions(id, option -> true, null);
                 writeChannelOptions(allChannelOptions(id), option -> true, null);
+                if (master.getStockMode() == MasterStockMode.ACTUAL) {
+                    // D4: an ACTUAL master is released to 9999 too — it becomes ALWAYS_STOCKED (units kept, D11).
+                    masterProductRepository.save(master.toBuilder().stockMode(MasterStockMode.ALWAYS_STOCKED).build());
+                }
                 moved.put(id, masterStockRecalculator.changedSince(before.get(id), id));
             }
             return moved;
         });
         return new MasterStockBatchResponse(masters.stream()
-                .map(master -> master.getStockMode() == MasterStockMode.ACTUAL
-                        ? MasterStockResult.of(master, NEEDS_UNITS, List.of())
-                        : MasterStockResult.of(master, null, push(targets.get(master.getId()))))
+                .map(master -> MasterStockResult.of(master, null, push(targets.get(master.getId()))))
                 .toList());
     }
 
@@ -160,13 +165,20 @@ public class MasterStockServiceImpl implements MasterStockService {
     @Transactional(propagation = Propagation.SUPPORTS)
     public MasterStockResult saveUnitStocks(Long masterId, MasterUnitStockRequest request) {
         MasterProduct master = requireScopedMaster(masterId);
-        if (master.getStockMode() != MasterStockMode.ACTUAL) {
+        if (!request.isRelease() && master.getStockMode() != MasterStockMode.ACTUAL) {
             throw new IllegalArgumentException(NOT_ACTUAL);
         }
         Map<Long, Integer> units = requireUnits(masterId, request.getUnits());
         Map<Long, Map<Long, Integer>> before = masterStockRecalculator.snapshot(masterId);
         Map<Long, List<Long>> targets = transactionTemplate.execute(status -> {
             masterStockRecalculator.lockComponents(masterId);
+            if (request.isRelease()) {
+                requireMasterSoldOut(List.of(masterId));
+                if (master.getStockMode() != MasterStockMode.ACTUAL) {
+                    // D14: a release with unit stock turns an ALWAYS_STOCKED master into ACTUAL (before the recompute).
+                    masterProductRepository.save(master.toBuilder().stockMode(MasterStockMode.ACTUAL).build());
+                }
+            }
             writeUnits(masterId, units);
             if (request.isRelease()) {
                 // R6: a master-level release clears every channel zero.
@@ -243,6 +255,7 @@ public class MasterStockServiceImpl implements MasterStockService {
         Map<Long, Map<Long, Integer>> before = masterStockRecalculator.snapshot(masterId);
         Map<Long, List<Long>> targets = transactionTemplate.execute(status -> {
             masterStockRecalculator.lockComponents(masterId);
+            requireChannelSoldOut(masterId, listing.getId(), soldOut);
             if (soldOut) {
                 // R7: the other listings stay sold out — their empty linked options get their own 0 first.
                 List<ProductListingOption> others = new ArrayList<>();
@@ -283,6 +296,31 @@ public class MasterStockServiceImpl implements MasterStockService {
             masters.add(master);
         }
         return masters;
+    }
+
+    /** D20 · R6: every master must still be SOLD_OUT in the DB (scalar read after the lock) — else nothing is saved. */
+    private void requireMasterSoldOut(Collection<Long> ids) {
+        List<Object[]> rows = masterProductRepository.findStockStatesByIdIn(ids);
+        if (rows.size() < ids.size() || rows.stream().anyMatch(row -> row[1] != MasterStockState.SOLD_OUT)) {
+            throw new MasterStockStateChangedException();
+        }
+    }
+
+    /**
+     * D20 · D23 · PLAN §3-7: the master's sold-out state must match the one that picked the save branch, and the
+     * channel must still be releasable (master sold out, or at least one active option and every one at 0).
+     */
+    private void requireChannelSoldOut(Long masterId, Long listingId, boolean soldOutBefore) {
+        boolean masterSoldOutNow = masterProductRepository.findStockStatesByIdIn(List.of(masterId)).stream()
+                .anyMatch(row -> row[1] == MasterStockState.SOLD_OUT);
+        if (masterSoldOutNow != soldOutBefore) {
+            throw new MasterStockStateChangedException();
+        }
+        List<Integer> activeStocks = productListingOptionRepository.findActiveStocksByListingId(listingId);
+        boolean channelSoldOut = !activeStocks.isEmpty() && activeStocks.stream().allMatch(MasterStockServiceImpl::isZero);
+        if (!masterSoldOutNow && !channelSoldOut) {
+            throw new MasterStockStateChangedException();
+        }
     }
 
     private MasterProduct requireScopedMaster(Long id) {
@@ -332,10 +370,15 @@ public class MasterStockServiceImpl implements MasterStockService {
 
     /** Sets the master options picked by {@code which} to {@code value} (only the ones that differ are saved). */
     private void writeOptions(Long masterId, Predicate<MasterProductOption> which, Integer value) {
+        int saved = 0;
         for (MasterProductOption option : optionRepository.findByMasterProductId(masterId)) {
             if (which.test(option) && !Objects.equals(option.getStockQuantity(), value)) {
                 optionRepository.save(option.toBuilder().stockQuantity(value).build());
+                saved++;
             }
+        }
+        if (saved > 0) {
+            masterStockRecalculator.writeStockState(masterId);
         }
     }
 
