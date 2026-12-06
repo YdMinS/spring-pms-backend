@@ -47,8 +47,8 @@ public class MasterStockController {
     }
 
     @PostMapping("/sold-out/release")
-    @Operation(summary = "Release sold-out masters", description = "E2: ALWAYS_STOCKED masters go back to 9999; "
-            + "ACTUAL masters are skipped with a notice.")
+    @Operation(summary = "Release sold-out masters", description = "E2: every given master goes back to 9999; an ACTUAL master becomes ALWAYS_STOCKED. "
+            + "A master no longer sold out rejects the whole request (409).")
     @SecurityRequirement(name = "bearerAuth")
     public ResponseEntity<ResponseDTO<MasterStockBatchResponse>> releaseSoldOut(
             @Valid @RequestBody MasterSoldOutRequest request) {
@@ -63,8 +63,8 @@ public class MasterStockController {
     }
 
     @PutMapping("/{id}/unit-stocks")
-    @Operation(summary = "Save component unit stocks", description = "E4: ACTUAL masters only; option stock is "
-            + "recomputed and the moved channel stocks are sent.")
+    @Operation(summary = "Save component unit stocks", description = "E4: ACTUAL masters, or any master with release=true (it becomes ACTUAL); option stock is "
+            + "recomputed and the moved channel stocks are sent. release=true on a master no longer sold out = 409.")
     @SecurityRequirement(name = "bearerAuth")
     public ResponseEntity<ResponseDTO<MasterStockResult>> saveUnitStocks(
             @PathVariable Long id, @Valid @RequestBody MasterUnitStockRequest request) {
@@ -81,7 +81,7 @@ public class MasterStockController {
 
     @PostMapping("/{id}/channels/{listingId}/sold-out/release")
     @Operation(summary = "Release one channel", description = "E6: releases one channel listing of the master. "
-            + "No body = no unit stock.")
+            + "No body = no unit stock. A channel no longer sold out = 409.")
     @SecurityRequirement(name = "bearerAuth")
     public ResponseEntity<ResponseDTO<MasterStockResult>> releaseChannelSoldOut(
             @PathVariable Long id, @PathVariable Long listingId,
