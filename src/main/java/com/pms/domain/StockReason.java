@@ -52,6 +52,9 @@ public enum StockReason {
     /** Stock count difference. */
     COUNT_DIFF(StockMovementType.ADJUST),
 
+    /** A correction row (FEATURE_2612_06 D16) — written only from 「일별 입출고 내역」; allowed for no type. */
+    CORRECTION,
+
     /** Anything else — requires {@code reasonNote} so the row is still explainable. */
     ETC(StockMovementType.STOCK_IN, StockMovementType.DISPOSAL, StockMovementType.ADJUST);
 

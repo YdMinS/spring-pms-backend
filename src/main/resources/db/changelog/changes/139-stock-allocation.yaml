@@ -1,0 +1,57 @@
+# Correction rows and per-lot pieces (FEATURE_2612_06 / D16 · D30 · D41).
+#   139-1 stock_movement: the row a correction row corrects.
+#   139-2 stock_allocation: the pieces of an outgoing or return row, rewritten per product.
+databaseChangeLog:
+
+  - changeSet:
+      id: 139-1-stock-movement-corrected
+      author: oclyx
+      comment: "FEATURE_2612_06 D1 · D16: stock_movement.corrected_movement_id (the row a correction row corrects)."
+      changes:
+        - addColumn:
+            tableName: stock_movement
+            columns:
+              - column: { name: corrected_movement_id, type: BIGINT }
+        - addForeignKeyConstraint: { constraintName: fk_stockmovement_corrected, baseTableName: stock_movement, baseColumnNames: corrected_movement_id, referencedTableName: stock_movement, referencedColumnNames: id }
+      rollback:
+        - dropForeignKeyConstraint: { baseTableName: stock_movement, constraintName: fk_stockmovement_corrected }
+        - dropColumn: { tableName: stock_movement, columnName: corrected_movement_id }
+
+  - changeSet:
+      id: 139-2-stock-allocation
+      author: oclyx
+      comment: "FEATURE_2612_06 D30 · D41: stock_allocation (the pieces of an outgoing or return row per lot)."
+      changes:
+        - createTable:
+            tableName: stock_allocation
+            columns:
+              - column: { name: id, type: BIGINT, autoIncrement: true, constraints: { primaryKey: true, nullable: false } }
+              - column: { name: tenant_id, type: BIGINT, constraints: { nullable: false } }
+              - column: { name: product_id, type: BIGINT, constraints: { nullable: false } }
+              - column: { name: movement_id, type: BIGINT, constraints: { nullable: false } }
+              - column: { name: lot_movement_id, type: BIGINT, constraints: { nullable: false } }
+              - column: { name: share_record_id, type: BIGINT }
+              - column: { name: owner_seller_id, type: BIGINT }
+              - column: { name: quantity, type: INT, constraints: { nullable: false } }
+              - column: { name: unit_price, type: "DECIMAL(15,4)" }
+              - column: { name: fallback_unit_price, type: "DECIMAL(15,4)" }
+              - column: { name: filled_at, type: TIMESTAMP }
+              - column: { name: filled_by, type: VARCHAR(100) }
+        - addForeignKeyConstraint: { constraintName: fk_stockallocation_tenant, baseTableName: stock_allocation, baseColumnNames: tenant_id, referencedTableName: tenant, referencedColumnNames: id }
+        - addForeignKeyConstraint: { constraintName: fk_stockallocation_product, baseTableName: stock_allocation, baseColumnNames: product_id, referencedTableName: products, referencedColumnNames: id }
+        - addForeignKeyConstraint: { constraintName: fk_stockallocation_movement, baseTableName: stock_allocation, baseColumnNames: movement_id, referencedTableName: stock_movement, referencedColumnNames: id }
+        - addForeignKeyConstraint: { constraintName: fk_stockallocation_lot, baseTableName: stock_allocation, baseColumnNames: lot_movement_id, referencedTableName: stock_movement, referencedColumnNames: id }
+        - addForeignKeyConstraint: { constraintName: fk_stockallocation_share, baseTableName: stock_allocation, baseColumnNames: share_record_id, referencedTableName: purchase_record, referencedColumnNames: id }
+        - addForeignKeyConstraint: { constraintName: fk_stockallocation_owner, baseTableName: stock_allocation, baseColumnNames: owner_seller_id, referencedTableName: seller, referencedColumnNames: id }
+        - createIndex:
+            tableName: stock_allocation
+            indexName: idx_stockallocation_product
+            columns:
+              - column: { name: product_id }
+        - createIndex:
+            tableName: stock_allocation
+            indexName: idx_stockallocation_movement
+            columns:
+              - column: { name: movement_id }
+      rollback:
+        - dropTable: { tableName: stock_allocation }

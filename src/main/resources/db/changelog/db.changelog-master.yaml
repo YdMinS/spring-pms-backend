@@ -276,3 +276,5 @@ databaseChangeLog:
       file: db/changelog/changes/137-master-stock-mode.yaml
   - include:
       file: db/changelog/changes/138-master-stock-state.yaml
+  - include:
+      file: db/changelog/changes/139-stock-allocation.yaml

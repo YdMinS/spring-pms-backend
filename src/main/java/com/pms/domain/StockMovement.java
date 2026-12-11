@@ -37,7 +37,7 @@ import java.time.LocalDateTime;
  * ledger at all). An order outbound is never rejected for it; with the stock link on, a disposal or an adjust − is
  * rejected when it takes more than is left (FEATURE_2611_22 D34).
  *
- * <p>⚠️ ddl-auto=validate (dev/prod) → the @Column definitions below must match changesets 071 + 078 + 122-1 + 129-1 + 131-1.
+ * <p>⚠️ ddl-auto=validate (dev/prod) → the @Column definitions below must match changesets 071 + 078 + 122-1 + 129-1 + 131-1 + 139-1.
  *
  * @see StockMovementType movement kinds and their sign
  * @see StockReason reason codes and which type each belongs to
@@ -156,6 +156,13 @@ public class StockMovement extends BaseEntity {
     @JoinColumn(name = "source_movement_id")
     private StockMovement sourceMovement;
 
+    /**
+     * The row this correction row corrects (FEATURE_2612_06 D1 · D16). null = not a correction row.
+     */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "corrected_movement_id")
+    private StockMovement correctedMovement;
+
     /** Set when the empty unit price of this lot was typed later on the debt screen (FEATURE_2610_19 D141 · D143 ①). */
     @Column(name = "price_filled_at")
     private LocalDateTime priceFilledAt;
@@ -202,7 +209,7 @@ public class StockMovement extends BaseEntity {
     public boolean isSellerChangeableWithoutReceipt() {
         boolean incoming = movementType == StockMovementType.STOCK_IN || movementType == StockMovementType.ADJUST;
         return incoming && quantity != null && quantity > 0 && sourceMovement == null && seller != null
-                && (purchaseRecord == null || purchaseRecord.getReceipt() == null);
+                && (purchaseRecord == null || purchaseRecord.getReceipt() == null) && correctedMovement == null;
     }
 
     /**
@@ -232,7 +239,7 @@ public class StockMovement extends BaseEntity {
      */
     public boolean isFillLot() {
         boolean incoming = movementType == StockMovementType.STOCK_IN || movementType == StockMovementType.ADJUST;
-        return incoming && quantity != null && quantity > 0 && sourceMovement == null;
+        return incoming && quantity != null && quantity > 0 && sourceMovement == null && correctedMovement == null;
     }
 
     /**
@@ -244,6 +251,11 @@ public class StockMovement extends BaseEntity {
         return movementType == StockMovementType.STOCK_OUT && quantity != null && quantity < 0
                 && sourceMovement == null && orderLine != null
                 && (stockLinkedAt == null || (getCreatedAt() != null && !getCreatedAt().isBefore(stockLinkedAt)));
+    }
+
+    /** A correction row (FEATURE_2612_06 R1): it corrects another row and is never a row of its own. */
+    public boolean isCorrection() {
+        return correctedMovement != null;
     }
 
     /** The row got its lot later (FEATURE_2611_22 D9). */

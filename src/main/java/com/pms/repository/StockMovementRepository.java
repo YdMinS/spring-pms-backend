@@ -133,6 +133,7 @@ public interface StockMovementRepository extends JpaRepository<StockMovement, Lo
               and r.quantity > (select coalesce(sum(m2.quantity), 0L) from StockMovement m2
                                   where m2.purchaseRecord.id = r.id
                                     and m2.movementType = com.pms.domain.StockMovementType.STOCK_IN)
+              and not exists (select c.id from StockMovement c where c.purchaseRecord.id = r.id and c.correctedMovement is not null)
             order by r.purchasedOn asc, r.id asc
             """)
     List<PurchaseCandidateView> findPurchaseCandidates(@Param("productId") Long productId);
@@ -206,6 +207,10 @@ public interface StockMovementRepository extends JpaRepository<StockMovement, Lo
     @EntityGraph(attributePaths = {"purchaseRecord"})
     List<StockMovement> findByIdIn(Collection<Long> ids);
 
+    /** The correction rows of these rows, record order (FEATURE_2612_06 D2). */
+    @EntityGraph(attributePaths = {"purchaseRecord", "correctedMovement"})
+    List<StockMovement> findByCorrectedMovementIdInOrderByIdAsc(Collection<Long> correctedMovementIds);
+
     /** Rows that used one of these lots (FEATURE_2610_19 D149 ① (b)). */
     List<StockMovement> findBySourceMovementIdIn(Collection<Long> sourceMovementIds);
 
@@ -238,6 +243,7 @@ public interface StockMovementRepository extends JpaRepository<StockMovement, Lo
               and m.movementType in (com.pms.domain.StockMovementType.STOCK_IN,
                                      com.pms.domain.StockMovementType.RETURN_IN,
                                      com.pms.domain.StockMovementType.ADJUST)
+              and m.correctedMovement is null
             order by m.id asc
             """)
     List<StockMovement> findUnpricedLots(@Param("productId") Long productId);
@@ -249,6 +255,7 @@ public interface StockMovementRepository extends JpaRepository<StockMovement, Lo
               and m.movementType in (com.pms.domain.StockMovementType.STOCK_IN,
                                      com.pms.domain.StockMovementType.RETURN_IN,
                                      com.pms.domain.StockMovementType.ADJUST)
+              and m.correctedMovement is null
             """)
     List<Long> findPricedProductIdsWithUnpricedLots();
 
