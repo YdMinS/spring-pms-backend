@@ -1,6 +1,8 @@
 package com.pms.service.stock;
 
+import com.pms.domain.Product;
 import com.pms.domain.PurchaseRecord;
+import com.pms.domain.Seller;
 import com.pms.dto.request.StockMovementRequest;
 import com.pms.dto.response.PurchaseCandidateView;
 import com.pms.dto.response.ReturnCandidateView;
@@ -27,11 +29,16 @@ import java.util.List;
 public interface StockLedgerService {
 
     /**
-     * Records one human-confirmed movement. Sign, unit price, location and createdBy are server-owned. A disposal, an
-     * adjust − and a matched return may be written as one row per lot (FEATURE_2610_19 D50 · D139 ⑤); the first row
-     * is returned.
+     * Records one human-confirmed movement. Sign, unit price, location and createdBy are server-owned. One row is
+     * written, then the product is rebuilt ({@code LotLedgerService.rebuild}, FEATURE_2612_06 D24 · D30).
      */
     StockMovementView record(StockMovementRequest request);
+
+    /**
+     * How many pieces a disposal or adjust − of {@code seller} may take now (FEATURE_2611_22 D34 · FEATURE_2612_06 R6 ·
+     * D40): the smaller of the seller's on-hand balance of the product and what is left of the seller's decided lots.
+     */
+    long ownStockLimit(Product product, Seller seller);
 
     /**
      * The stock row of an intake-work purchase whose seller is not decided yet (FEATURE_2610_19 D105 · D117 ⑥):
@@ -49,7 +56,8 @@ public interface StockLedgerService {
 
     /**
      * Ledger rows for a product / seller / period. Both dates optional — defaults to the last 30 days.
-     * {@code sellerId} null = every seller.
+     * {@code sellerId} null = every seller, an order outbound row with its corrections merged; with a seller every row
+     * merges its corrections and carries 「내 재고」 · 「빌림·빌려줌」 · 「내용」 (FEATURE_2612_06 R20 · R22).
      */
     List<StockMovementView> history(Long productId, Long sellerId, LocalDate from, LocalDate to);
 

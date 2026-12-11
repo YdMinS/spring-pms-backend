@@ -18,6 +18,15 @@ import java.util.List;
  *
  * <p>{@code imageUrl} = the product's representative photo ({@code product.image_url}) as stored; null = none
  * (FEATURE_2611_02 D8).
+ *
+ * <p>In a history filtered by a seller: {@code ownQuantity} = how much that seller's stock moved, corrections included;
+ * {@code shareNote} = what an order outbound row borrowed from or lent to other sellers (「빌림 5 (B상사)」 ·
+ * 「빌려줌 5 (A상사)」); {@code orderNote} = 「주문 {order number} · {count}개」. null everywhere else (FEATURE_2612_06 D45 ·
+ * D46 · D48).
+ *
+ * <p>{@code mergedRows} = the ledger rows this row merged — the row itself and its correction rows, each with its own
+ * day and quantity, day then id ascending — when it merged at least one correction; empty everywhere else
+ * (FEATURE_2612_06 D49).
  */
 public record StockMovementView(
         Long id,
@@ -36,6 +45,12 @@ public record StockMovementView(
         Long purchaseRecordId,
         LocalDate movedOn,
         String createdBy,
-        List<String> notices
+        List<String> notices,
+        Integer ownQuantity,
+        String shareNote,
+        String orderNote,
+        List<MergedRow> mergedRows
 ) {
+    /** One ledger row a history row merged — its own values, not merged (FEATURE_2612_06 D49 · R22). */
+    public record MergedRow(Long movementId, LocalDate movedOn, StockMovementType movementType, StockReason reason, int quantity) {}
 }

@@ -15,7 +15,7 @@ import java.util.List;
 @Repository
 public interface LotShareUsageRepository extends JpaRepository<LotShareUsage, Long> {
 
-    /** D131: a re-split deletes that intake row's rows first. Bulk delete; no automatic clear — the callers keep using their loaded entities in the same transaction. */
+    /** FEATURE_2612_06 D30: {@code LotLedgerService.rebuild} deletes the legacy rows of each undecided lot of the product. Bulk delete; no automatic clear. */
     @Modifying(flushAutomatically = true)
     @Query("delete from LotShareUsage u where u.inMovement.id = :inMovementId")
     int deleteByInMovementId(@Param("inMovementId") Long inMovementId);

@@ -9,6 +9,7 @@ import com.pms.domain.OrderLine;
 import com.pms.domain.OrderStatus;
 import com.pms.domain.Platform;
 import com.pms.domain.Product;
+import com.pms.domain.PurchaseRecord;
 import com.pms.domain.Seller;
 import com.pms.domain.SellerDebt;
 import com.pms.domain.StockLocation;
@@ -21,10 +22,13 @@ import com.pms.repository.MarketplaceAccountRepository;
 import com.pms.repository.OrderLineRepository;
 import com.pms.repository.OrderRepository;
 import com.pms.repository.ProductRepository;
+import com.pms.repository.PurchaseRecordRepository;
 import com.pms.repository.SellerDebtRepository;
 import com.pms.repository.SellerRepository;
+import com.pms.repository.StockAllocationRepository;
 import com.pms.repository.StockMovementRepository;
 import com.pms.repository.TenantPurchaseSettingRepository;
+import com.pms.service.stock.LotLedgerService;
 import com.pms.service.stock.OrderLineExpander;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -75,6 +79,9 @@ class StockFillControllerTest extends BaseIntegrationTest {
     @Autowired private MarketplaceAccountRepository marketplaceAccountRepository;
     @Autowired private OrderRepository orderRepository;
     @Autowired private OrderLineRepository orderLineRepository;
+    @Autowired private StockAllocationRepository stockAllocationRepository;
+    @Autowired private LotLedgerService lotLedgerService;
+    @Autowired private PurchaseRecordRepository purchaseRecordRepository;
     @MockBean private OrderLineExpander orderLineExpander;
 
     private Seller sellerA;
@@ -210,18 +217,26 @@ class StockFillControllerTest extends BaseIntegrationTest {
 
         fill(fillOf(lotId, line(outA.getId(), 3) + "," + line(outB.getId(), 1))).andExpect(status().isOk());
         stockMovementRepository.flush();
-        StockMovement filledA = stockMovementRepository.findById(outA.getId()).orElseThrow();
-        assertThat(filledA.getSourceMovement().getId()).isEqualTo(lotId);
-        assertThat(filledA.getFilledBy()).isEqualTo(ADMIN_EMAIL);
+        assertThat(stockMovementRepository
+                .findByOrderLineIdAndMovementTypeOrderByIdAsc(lineA.getId(), StockMovementType.STOCK_OUT)).hasSize(1);
+        assertThat(stockAllocationRepository.findByMovementIdInOrderByIdAsc(List.of(outA.getId())))
+                .singleElement().satisfies(piece -> {                                  // FEATURE_2612_06 D33
+                    assertThat(piece.getLotMovement().getId()).isEqualTo(lotId);
+                    assertThat(piece.getQuantity()).isEqualTo(-3);
+                    assertThat(piece.isPinned()).isTrue();
+                    assertThat(piece.getFilledBy()).isEqualTo(ADMIN_EMAIL);
+                });
         StockMovement filledB = stockMovementRepository.findById(outB.getId()).orElseThrow();
-        assertThat(filledB.getQuantity()).isEqualTo(-1);                                     // D8: split
-        assertThat(filledB.getSeller().getId()).isEqualTo(sellerA.getId());                  // D124: lot owner
+        assertThat(filledB.getQuantity()).isEqualTo(-2);                                     // no split
+        assertThat(filledB.getSeller().getId()).isEqualTo(sellerB.getId());                  // R19: order seller
+        assertThat(stockAllocationRepository.findByMovementIdInOrderByIdAsc(List.of(outB.getId())))
+                .filteredOn(piece -> piece.isPinned()).singleElement().satisfies(piece -> {
+                    assertThat(piece.getLotMovement().getId()).isEqualTo(lotId);
+                    assertThat(piece.getQuantity()).isEqualTo(-1);
+                });
         List<StockMovement> restB = stockMovementRepository
                 .findByOrderLineIdAndMovementTypeOrderByIdAsc(lineB.getId(), StockMovementType.STOCK_OUT);
-        assertThat(restB).hasSize(2);
-        assertThat(restB.get(1).getQuantity()).isEqualTo(-1);
-        assertThat(restB.get(1).getSourceMovement()).isNull();
-        assertThat(restB.get(1).getMovedOn()).isEqualTo(DAY_3);
+        assertThat(restB).hasSize(1);
         assertThat(sellerDebtRepository.findAll()).singleElement().satisfies((SellerDebt debt) -> {   // D5
             assertThat(debt.getBorrower().getId()).isEqualTo(sellerB.getId());
             assertThat(debt.getQuantity()).isEqualTo(1);
@@ -236,8 +251,7 @@ class StockFillControllerTest extends BaseIntegrationTest {
         assertThat(day5.get("filledLater").asBoolean()).isTrue();                            // D9
         assertThat(day5.get("fillable").asBoolean()).isFalse();
         assertThat(day5.get("sourceMovedOn").asText()).isEqualTo("2026-11-07");
-        JsonNode day3 = daily(DAY_3);
-        assertThat(day3.get(1).get("fillable").asBoolean()).isTrue();
+        assertThat(daily(DAY_3).get(0).get("fillable").asBoolean()).isTrue();
 
         rowPrice(lotId, 900, DAY_7).andExpect(status().isOk());                             // D22
         assertThat(reload(lineA).getCostAmount()).isEqualByComparingTo("2700");
@@ -325,5 +339,237 @@ class StockFillControllerTest extends BaseIntegrationTest {
         assertThat(reload(lineA).getCostAmount()).isEqualByComparingTo("2000");
         rowPrice(lotId, 700, DAY_7).andExpect(status().isOk());
         assertThat(reload(lineA).getCostAmount()).isEqualByComparingTo("1400");
+    }
+
+    private JsonNode history(Long sellerId, LocalDate from, LocalDate to) throws Exception {
+        var request = get("/api/admin/stock/movements").param("productId", product.getId().toString())
+                .param("from", from.toString()).param("to", to.toString());
+        if (sellerId != null) {
+            request = request.param("sellerId", sellerId.toString());
+        }
+        return data(mockMvc.perform(request.header("Authorization", "Bearer " + adminToken)));
+    }
+
+    private StockMovement correctionOf(StockMovement row, StockReason reason, int qty, LocalDate day) {
+        return stockMovementRepository.save(StockMovement.builder().product(product).seller(sellerA)
+                .movementType(StockMovementType.ADJUST).reason(reason).location(StockLocation.OWN).quantity(qty)
+                .correctedMovement(row).movedOn(day).createdBy(ADMIN_EMAIL).build());
+    }
+
+    private StockMovement undecidedIntake() {
+        PurchaseRecord record = purchaseRecordRepository.save(PurchaseRecord.builder().product(product).seller(null)
+                .purchasedOn(DAY_3).quantity(3).unitPrice(new BigDecimal("1000")).reflectToBasePrice(false)
+                .stockLinked(true).build());
+        return stockMovementRepository.save(StockMovement.builder().product(product).seller(null)
+                .movementType(StockMovementType.STOCK_IN).reason(StockReason.PURCHASE).location(StockLocation.OWN)
+                .quantity(3).unitPrice(new BigDecimal("1000")).purchaseRecord(record).movedOn(DAY_3)
+                .createdBy(ADMIN_EMAIL).build());
+    }
+
+    private void share(StockMovement undecided, Seller seller) {
+        purchaseRecordRepository.save(PurchaseRecord.builder().product(product).seller(seller).purchasedOn(DAY_3)
+                .quantity(2).unitPrice(new BigDecimal("1000")).reflectToBasePrice(false).stockLinked(true)
+                .sourceMovement(undecided).build());
+    }
+
+    /** FEATURE_2612_06 D33 · D36: a fill adds a pinned piece and never splits the row. */
+    @Test
+    void testFillAddsPinnedPieceWithoutSplit() throws Exception {
+        OrderLine lineA = orderLine(accountA, "ORD-2612-P", 3);
+        StockMovement outA = emptyOut(lineA, sellerA, 3, DAY_3);
+        StockMovement lot = lot(StockMovementType.STOCK_IN, StockReason.OPENING, sellerA, 2, DAY_5);
+
+        fill(fillOf(lot.getId(), line(outA.getId(), 2))).andExpect(status().isOk());
+
+        assertThat(stockMovementRepository
+                .findByOrderLineIdAndMovementTypeOrderByIdAsc(lineA.getId(), StockMovementType.STOCK_OUT))
+                .singleElement().satisfies(m -> assertThat(m.getQuantity()).isEqualTo(-3));
+        assertThat(stockAllocationRepository.findByMovementIdInOrderByIdAsc(List.of(outA.getId())))
+                .singleElement().satisfies(piece -> {
+                    assertThat(piece.getLotMovement().getId()).isEqualTo(lot.getId());
+                    assertThat(piece.getQuantity()).isEqualTo(-2);
+                    assertThat(piece.isPinned()).isTrue();
+                });
+        assertThat(daily(DAY_3).get(0).get("fillable").asBoolean()).isTrue();
+        fill(fillOf(lot.getId(), line(outA.getId(), 2))).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("남은 입고 수량(0개)보다 많습니다."));
+    }
+
+    /** FEATURE_2612_06 R20 · D47: a borrowed outbound shows in both sellers' history with its share text. */
+    @Test
+    void testHistoryShowsBorrowedOutboundInBothSellers() throws Exception {
+        OrderLine lineA = orderLine(accountA, "ORD-2612-H", 3);
+        lot(StockMovementType.STOCK_IN, StockReason.OPENING, sellerA, 1, DAY_3);
+        lot(StockMovementType.STOCK_IN, StockReason.OPENING, sellerB, 2, DAY_3);
+        emptyOut(lineA, sellerA, 3, DAY_5);
+        lotLedgerService.rebuild(product.getId());
+
+        JsonNode a = history(sellerA.getId(), DAY_5, DAY_5);
+        assertThat(a).hasSize(1);
+        assertThat(a.get(0).get("quantity").asInt()).isEqualTo(-3);
+        assertThat(a.get(0).get("ownQuantity").asInt()).isEqualTo(-1);
+        assertThat(a.get(0).get("sellerName").asText()).isEqualTo("A상사");
+        assertThat(a.get(0).get("shareNote").asText()).isEqualTo("빌림 2 (B상사)");
+        assertThat(a.get(0).get("orderNote").asText()).isEqualTo("주문 ORD-2612-H · 3개");
+        assertThat(a.get(0).get("mergedRows")).isEmpty();
+        JsonNode b = history(sellerB.getId(), DAY_5, DAY_5);
+        assertThat(b).hasSize(1);
+        assertThat(b.get(0).get("quantity").asInt()).isEqualTo(-3);
+        assertThat(b.get(0).get("ownQuantity").asInt()).isEqualTo(-2);
+        assertThat(b.get(0).get("sellerName").asText()).isEqualTo("B상사");
+        assertThat(b.get(0).get("shareNote").asText()).isEqualTo("빌려줌 2 (A상사)");
+        assertThat(b.get(0).get("orderNote").asText()).isEqualTo("주문 ORD-2612-H · 3개");
+        assertThat(b.get(0).get("mergedRows")).isEmpty();
+        JsonNode all = history(null, DAY_5, DAY_5);
+        assertThat(all).hasSize(1);
+        assertThat(all.get(0).get("quantity").asInt()).isEqualTo(-3);
+        assertThat(all.get(0).get("sellerName").asText()).isEqualTo("A상사");
+        assertThat(all.get(0).get("ownQuantity").isNull()).isTrue();
+        assertThat(all.get(0).get("shareNote").isNull()).isTrue();
+        assertThat(all.get(0).get("orderNote").isNull()).isTrue();
+        assertThat(all.get(0).get("mergedRows")).isEmpty();
+    }
+
+    /** FEATURE_2612_06 R22 · D49: an outbound and its correction show as one row with both rows behind it. */
+    @Test
+    void testHistoryMergesOutboundCorrectionIntoOneRow() throws Exception {
+        OrderLine lineA = orderLine(accountA, "ORD-2612-C", 3);
+        lot(StockMovementType.STOCK_IN, StockReason.OPENING, sellerB, 5, DAY_3);
+        StockMovement out = emptyOut(lineA, sellerA, 3, DAY_5);
+        StockMovement c = correctionOf(out, StockReason.CORRECTION, -2, DAY_5);
+        lotLedgerService.rebuild(product.getId());
+
+        JsonNode a = history(sellerA.getId(), DAY_5, DAY_5);
+        assertThat(a).hasSize(1);
+        assertThat(a.get(0).get("quantity").asInt()).isEqualTo(-5);
+        assertThat(a.get(0).get("ownQuantity").asInt()).isZero();
+        assertThat(a.get(0).get("shareNote").asText()).isEqualTo("빌림 5 (B상사)");
+        assertThat(a.get(0).get("orderNote").asText()).isEqualTo("주문 ORD-2612-C · 5개");
+        JsonNode b = history(sellerB.getId(), DAY_5, DAY_5);
+        assertThat(b).hasSize(1);
+        assertThat(b.get(0).get("ownQuantity").asInt()).isEqualTo(-5);
+        assertThat(b.get(0).get("shareNote").asText()).isEqualTo("빌려줌 5 (A상사)");
+        JsonNode all = history(null, DAY_5, DAY_5);
+        assertThat(all).hasSize(1);
+        assertThat(all.get(0).get("quantity").asInt()).isEqualTo(-5);
+        for (JsonNode rows : List.of(a, b, all)) {
+            JsonNode merged = rows.get(0).get("mergedRows");
+            assertThat(merged).hasSize(2);
+            assertThat(merged.get(0).get("movementId").asLong()).isEqualTo(out.getId());
+            assertThat(merged.get(0).get("movedOn").asText()).isEqualTo(DAY_5.toString());
+            assertThat(merged.get(0).get("movementType").asText()).isEqualTo("STOCK_OUT");
+            assertThat(merged.get(0).get("quantity").asInt()).isEqualTo(-3);
+            assertThat(merged.get(1).get("movementId").asLong()).isEqualTo(c.getId());
+            assertThat(merged.get(1).get("movedOn").asText()).isEqualTo(DAY_5.toString());
+            assertThat(merged.get(1).get("movementType").asText()).isEqualTo("ADJUST");
+            assertThat(merged.get(1).get("reason").asText()).isEqualTo("CORRECTION");
+            assertThat(merged.get(1).get("quantity").asInt()).isEqualTo(-2);
+        }
+    }
+
+    /** FEATURE_2612_06 R22: an intake correction merges in a seller's history and stays separate without a seller. */
+    @Test
+    void testHistoryKeepsIntakeCorrectionSeparateWithoutSeller() throws Exception {
+        StockMovement in = lot(StockMovementType.STOCK_IN, StockReason.OPENING, sellerA, 19, DAY_5);
+        StockMovement c = correctionOf(in, StockReason.CORRECTION, -15, DAY_5);
+
+        JsonNode a = history(sellerA.getId(), DAY_5, DAY_5);
+        assertThat(a).hasSize(1);
+        assertThat(a.get(0).get("quantity").asInt()).isEqualTo(4);
+        assertThat(a.get(0).get("ownQuantity").asInt()).isEqualTo(4);
+        assertThat(a.get(0).get("shareNote").isNull()).isTrue();
+        assertThat(a.get(0).get("orderNote").isNull()).isTrue();
+        JsonNode merged = a.get(0).get("mergedRows");
+        assertThat(merged).hasSize(2);
+        assertThat(merged.get(0).get("movementId").asLong()).isEqualTo(in.getId());
+        assertThat(merged.get(0).get("movementType").asText()).isEqualTo("STOCK_IN");
+        assertThat(merged.get(0).get("reason").asText()).isEqualTo("OPENING");
+        assertThat(merged.get(0).get("quantity").asInt()).isEqualTo(19);
+        assertThat(merged.get(1).get("movementId").asLong()).isEqualTo(c.getId());
+        assertThat(merged.get(1).get("movementType").asText()).isEqualTo("ADJUST");
+        assertThat(merged.get(1).get("reason").asText()).isEqualTo("CORRECTION");
+        assertThat(merged.get(1).get("quantity").asInt()).isEqualTo(-15);
+        JsonNode all = history(null, DAY_5, DAY_5);
+        assertThat(all).hasSize(2);
+        assertThat(all.get(0).get("movementType").asText()).isEqualTo("ADJUST");
+        assertThat(all.get(0).get("reason").asText()).isEqualTo("CORRECTION");
+        assertThat(all.get(0).get("quantity").asInt()).isEqualTo(-15);
+        assertThat(all.get(1).get("movementType").asText()).isEqualTo("STOCK_IN");
+        assertThat(all.get(1).get("quantity").asInt()).isEqualTo(19);
+        assertThat(all.get(1).get("ownQuantity").isNull()).isTrue();
+        assertThat(all.get(0).get("mergedRows")).isEmpty();
+        assertThat(all.get(1).get("mergedRows")).isEmpty();
+    }
+
+    /** FEATURE_2612_06 R20: the seller's own share of an undecided lot counts as borrowed 「영수증 미등록」. */
+    @Test
+    void testHistoryCountsOwnUndecidedShareAsBorrowed() throws Exception {
+        OrderLine lineA = orderLine(accountA, "ORD-2612-U", 5);
+        lot(StockMovementType.STOCK_IN, StockReason.OPENING, sellerB, 2, DAY_3);
+        share(undecidedIntake(), sellerA);
+        emptyOut(lineA, sellerA, 5, DAY_5);
+        lotLedgerService.rebuild(product.getId());
+
+        JsonNode a = history(sellerA.getId(), DAY_5, DAY_5);
+        assertThat(a).hasSize(1);
+        assertThat(a.get(0).get("quantity").asInt()).isEqualTo(-5);
+        assertThat(a.get(0).get("ownQuantity").asInt()).isZero();
+        assertThat(a.get(0).get("sellerName").asText()).isEqualTo("A상사");
+        assertThat(a.get(0).get("shareNote").asText()).isEqualTo("빌림 5 (영수증 미등록 3 · B상사 2)");
+        assertThat(a.get(0).get("orderNote").asText()).isEqualTo("주문 ORD-2612-U · 5개");
+        JsonNode b = history(sellerB.getId(), DAY_5, DAY_5);
+        assertThat(b).hasSize(1);
+        assertThat(b.get(0).get("ownQuantity").asInt()).isEqualTo(-2);
+        assertThat(b.get(0).get("shareNote").asText()).isEqualTo("빌려줌 2 (A상사)");
+    }
+
+    /** FEATURE_2612_06 R20 · D48: another seller's share of an undecided lot counts as lent by that seller. */
+    @Test
+    void testHistoryShowsUndecidedOtherSellerShareAsLent() throws Exception {
+        OrderLine lineA = orderLine(accountA, "ORD-2612-L", 2);
+        share(undecidedIntake(), sellerB);
+        emptyOut(lineA, sellerA, 2, DAY_5);
+        lotLedgerService.rebuild(product.getId());
+
+        JsonNode a = history(sellerA.getId(), DAY_5, DAY_5);
+        assertThat(a).hasSize(1);
+        assertThat(a.get(0).get("quantity").asInt()).isEqualTo(-2);
+        assertThat(a.get(0).get("ownQuantity").asInt()).isZero();
+        assertThat(a.get(0).get("sellerName").asText()).isEqualTo("A상사");
+        assertThat(a.get(0).get("shareNote").asText()).isEqualTo("빌림 2 (B상사)");
+        assertThat(a.get(0).get("orderNote").asText()).isEqualTo("주문 ORD-2612-L · 2개");
+        JsonNode b = history(sellerB.getId(), DAY_5, DAY_5);
+        assertThat(b).hasSize(1);
+        assertThat(b.get(0).get("quantity").asInt()).isEqualTo(-2);
+        assertThat(b.get(0).get("ownQuantity").asInt()).isEqualTo(-2);
+        assertThat(b.get(0).get("sellerName").asText()).isEqualTo("B상사");
+        assertThat(b.get(0).get("shareNote").asText()).isEqualTo("빌려줌 2 (A상사)");
+        assertThat(b.get(0).get("orderNote").asText()).isEqualTo("주문 ORD-2612-L · 2개");
+    }
+
+    /** FEATURE_2612_06 D49 ③: merged rows keep each row's own day; the row sits on the corrected row's day. */
+    @Test
+    void testHistoryMergedRowsKeepEachRowsOwnDay() throws Exception {
+        StockMovement in = lot(StockMovementType.STOCK_IN, StockReason.OPENING, sellerA, 19, DAY_3);
+        StockMovement adjust = correctionOf(in, StockReason.COUNT_DIFF, -15, DAY_5);
+
+        JsonNode first = history(sellerA.getId(), DAY_3, DAY_3);
+        assertThat(first).hasSize(1);
+        assertThat(first.get(0).get("id").asLong()).isEqualTo(in.getId());
+        assertThat(first.get(0).get("quantity").asInt()).isEqualTo(4);
+        assertThat(first.get(0).get("ownQuantity").asInt()).isEqualTo(4);
+        JsonNode merged = first.get(0).get("mergedRows");
+        assertThat(merged).hasSize(2);
+        assertThat(merged.get(0).get("movementId").asLong()).isEqualTo(in.getId());
+        assertThat(merged.get(0).get("movedOn").asText()).isEqualTo(DAY_3.toString());
+        assertThat(merged.get(0).get("movementType").asText()).isEqualTo("STOCK_IN");
+        assertThat(merged.get(0).get("reason").asText()).isEqualTo("OPENING");
+        assertThat(merged.get(0).get("quantity").asInt()).isEqualTo(19);
+        assertThat(merged.get(1).get("movementId").asLong()).isEqualTo(adjust.getId());
+        assertThat(merged.get(1).get("movedOn").asText()).isEqualTo(DAY_5.toString());
+        assertThat(merged.get(1).get("movementType").asText()).isEqualTo("ADJUST");
+        assertThat(merged.get(1).get("reason").asText()).isEqualTo("COUNT_DIFF");
+        assertThat(merged.get(1).get("quantity").asInt()).isEqualTo(-15);
+        assertThat(history(sellerA.getId(), DAY_5, DAY_5)).isEmpty();
     }
 }

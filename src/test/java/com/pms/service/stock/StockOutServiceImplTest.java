@@ -67,17 +67,6 @@ class StockOutServiceImplTest {
 
     @InjectMocks private StockOutServiceImpl service;
 
-    /**
-     * FEATURE_2610_19: the lot service is mocked as "stock link off" — one slice without a lot, owned by the order
-     * seller, and no notices. The lot rules themselves are covered by {@code LotLedgerServiceImplTest}.
-     */
-    @BeforeEach
-    void givenNoLots() {
-        lenient().when(lotLedgerService.allocateOutbound(any(), any(), anyInt(), any()))
-                .thenAnswer(inv -> List.of(new LotSlice(null, inv.getArgument(1), inv.getArgument(2), null)));
-        lenient().when(lotLedgerService.afterOutbound(any(), anyList())).thenReturn(new java.util.HashMap<>());
-    }
-
     // --- fixtures ---
 
     private static Product product(Long id, String name) {
@@ -176,6 +165,35 @@ class StockOutServiceImplTest {
                         org.assertj.core.groups.Tuple.tuple(OTHER_PRODUCT_ID, -1));
     }
 
+    /** FEATURE_2612_06 D30 · R19: one row per product under the order seller, then each product is rebuilt. */
+    @Test
+    void testConfirmWritesOneRowPerProductAndRebuilds() {
+        OrderLine line = line(OrderStatus.PAID, 1, 0);
+        given(orderLineRepository.findWithListingOptionById(LINE_ID)).willReturn(Optional.of(line));
+        given(orderLineExpander.expand(anyCollection(), any())).willReturn(Map.of(LINE_ID,
+                new OrderLineExpander.LineExpansion(LINE_ID, List.of(
+                        new OrderLineExpander.ExpandedProduct(PRODUCT_ID, "양말A", 2, null),
+                        new OrderLineExpander.ExpandedProduct(OTHER_PRODUCT_ID, "장갑B", 1, null)), null)));
+        givenStockOutSums();
+        given(productRepository.findById(PRODUCT_ID)).willReturn(Optional.of(product(PRODUCT_ID, "양말A")));
+        given(productRepository.findById(OTHER_PRODUCT_ID))
+                .willReturn(Optional.of(product(OTHER_PRODUCT_ID, "장갑B")));
+        givenSaveEchoes();
+
+        service.confirm(new OutboundConfirmRequest(LINE_ID, List.of(
+                new OutboundConfirmRequest.ConfirmLine(PRODUCT_ID, 2),
+                new OutboundConfirmRequest.ConfirmLine(OTHER_PRODUCT_ID, 1)), MOVED_ON));
+
+        ArgumentCaptor<StockMovement> captor = ArgumentCaptor.forClass(StockMovement.class);
+        verify(stockMovementRepository, times(2)).save(captor.capture());
+        assertThat(captor.getAllValues()).allSatisfy(m -> {
+            assertThat(m.getSeller().getId()).isEqualTo(SELLER_ID);
+            assertThat(m.getSourceMovement()).isNull();
+        });
+        verify(lotLedgerService).rebuild(PRODUCT_ID);
+        verify(lotLedgerService).rebuild(OTHER_PRODUCT_ID);
+    }
+
     /** 물건이 나간 그 순간의 원가를 라인에 굽는다(D20) — 굽는 규칙 자체는 CostBasisResolverTest 가 본다. */
     @Test
     void testConfirmSnapshotsLineCost() {
@@ -188,7 +206,7 @@ class StockOutServiceImplTest {
 
         service.confirm(confirmRequest(PRODUCT_ID, 3));
 
-        verify(costBasisResolver).snapshot(eq(line), anyList(), eq(Map.of()));
+        verify(costBasisResolver).snapshot(eq(line), anyList());
     }
 
     /**
@@ -204,7 +222,7 @@ class StockOutServiceImplTest {
         given(productRepository.findById(PRODUCT_ID)).willReturn(Optional.of(product(PRODUCT_ID, "양말A")));
         givenSaveEchoes();
         org.mockito.BDDMockito.willThrow(new IllegalStateException("boom"))
-                .given(costBasisResolver).snapshot(any(), anyList(), any());
+                .given(costBasisResolver).snapshot(any(), anyList());
 
         assertThat(service.confirm(confirmRequest(PRODUCT_ID, 3))).hasSize(1);
         verify(stockMovementRepository).save(any(StockMovement.class));

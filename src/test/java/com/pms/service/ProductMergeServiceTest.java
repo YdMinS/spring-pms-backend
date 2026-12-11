@@ -21,6 +21,7 @@ import com.pms.repository.PurchaseRecordRepository;
 import com.pms.repository.SellerDebtRepository;
 import com.pms.repository.ShipmentParcelItemRepository;
 import com.pms.repository.ShoppingListItemRepository;
+import com.pms.repository.StockAllocationRepository;
 import com.pms.repository.StockMovementRepository;
 import com.pms.service.stock.LotLedgerService;
 
@@ -77,6 +78,7 @@ class ProductMergeServiceTest {
     @Mock private ProductMergeSnapshotWriter snapshotWriter;
     @Mock private PurchaseRecordRepository purchaseRecordRepository;
     @Mock private StockMovementRepository stockMovementRepository;
+    @Mock private StockAllocationRepository stockAllocationRepository;
     @Mock private ShipmentParcelItemRepository shipmentParcelItemRepository;
     @Mock private ProductImageRepository productImageRepository;
     @Mock private PriceChangeLogRepository priceChangeLogRepository;

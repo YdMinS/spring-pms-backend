@@ -278,3 +278,5 @@ databaseChangeLog:
       file: db/changelog/changes/138-master-stock-state.yaml
   - include:
       file: db/changelog/changes/139-stock-allocation.yaml
+  - include:
+      file: db/changelog/changes/140-stock-allocation-seed.yaml

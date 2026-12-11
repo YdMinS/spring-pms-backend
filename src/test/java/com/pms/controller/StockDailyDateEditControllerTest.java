@@ -24,6 +24,7 @@ import com.pms.repository.PurchaseReceiptRepository;
 import com.pms.repository.PurchaseRecordRepository;
 import com.pms.repository.SellerDebtRepository;
 import com.pms.repository.SellerRepository;
+import com.pms.repository.StockAllocationRepository;
 import com.pms.repository.StockMovementDateEditRepository;
 import com.pms.repository.StockMovementRepository;
 import com.pms.repository.TenantPurchaseSettingRepository;
@@ -86,6 +87,7 @@ class StockDailyDateEditControllerTest extends BaseIntegrationTest {
     @Autowired private OrderRepository orderRepository;
     @Autowired private OrderLineRepository orderLineRepository;
     @Autowired private LotLedgerService lotLedgerService;
+    @Autowired private StockAllocationRepository stockAllocationRepository;
     @MockBean private ImageStorageService imageStorageService;
 
     private Seller sellerA;
@@ -190,19 +192,15 @@ class StockDailyDateEditControllerTest extends BaseIntegrationTest {
         OrderLine first = orderLine(account, "ORD-2621-1");
         OrderLine second = orderLine(account, "ORD-2621-2");
         StockMovement lot = row(StockMovementType.STOCK_IN, sellerB, 5, LOT_DAY, null, null);
-        StockMovement outA = row(StockMovementType.STOCK_OUT, sellerB, -1, OUT_DAY, lot, first);
-        StockMovement outB = row(StockMovementType.STOCK_OUT, sellerB, -1, OUT_DAY, lot, first);
-        StockMovement other = row(StockMovementType.STOCK_OUT, sellerB, -1, OUT_DAY, lot, second);
-        lotLedgerService.rebuildDebts(product.getId());
+        StockMovement outA = row(StockMovementType.STOCK_OUT, sellerB, -1, OUT_DAY, null, first);
+        StockMovement outB = row(StockMovementType.STOCK_OUT, sellerB, -1, OUT_DAY, null, first);
+        StockMovement other = row(StockMovementType.STOCK_OUT, sellerB, -1, OUT_DAY, null, second);
+        lotLedgerService.rebuild(product.getId());
 
         move(outA.getId(), ORDER_DAY.minusDays(1)).andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value("주문일(11월 1일)보다 앞으로 옮길 수 없습니다."));
-        move(outA.getId(), ORDER_DAY).andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.message").value("11월 2일 입고에서 나간 줄이라 그보다 앞으로 옮길 수 없습니다."));
         move(outA.getId(), LocalDate.now(SyncWindow.KST).plusDays(1)).andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value("오늘 이후 날짜로는 옮길 수 없습니다."));
-        move(lot.getId(), LATER_DAY).andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.message").value("이 입고에서 11월 4일에 나간 기록이 있어 그보다 뒤로 옮길 수 없습니다."));
 
         move(outA.getId(), LATER_DAY).andExpect(status().isOk());
         stockMovementRepository.flush();
@@ -338,12 +336,32 @@ class StockDailyDateEditControllerTest extends BaseIntegrationTest {
         assertThat(stockMovementDateEditRepository.findAll()).singleElement()
                 .satisfies(edit -> assertThat(edit.getOldMovedOn()).isEqualTo(DAY));
 
-        row(StockMovementType.DISPOSAL, sellerA, -1, OUT_DAY, lot, null);
+        row(StockMovementType.DISPOSAL, sellerA, -1, OUT_DAY, null, null);
+        lotLedgerService.rebuild(product.getId());
         mockMvc.perform(put(RECEIPTS + "/" + receiptId).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"purchasedOn\":\"" + LATER_DAY + "\",\"payerSellerId\":" + sellerA.getId() + "}")
                         .header("Authorization", "Bearer " + adminToken))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.message")
-                        .value("날짜양말: 이 입고에서 11월 4일에 나간 기록이 있어 그보다 뒤로 옮길 수 없습니다."));
+                .andExpect(status().isOk());
+        stockMovementRepository.flush();
+        assertThat(stockMovementRepository.findById(lotId).orElseThrow().getMovedOn()).isEqualTo(LATER_DAY);
+    }
+
+    /** FEATURE_2612_06 D39 · D29: an outbound row moves before its lot's day and is left empty there. */
+    @Test
+    void testDateMoveBeforeLotDayAllowedThenEmpty() throws Exception {
+        MarketplaceAccount account = marketplaceAccountRepository.save(
+                MarketplaceAccountFixture.coupangCoreBuilder().seller(sellerA).build());
+        OrderLine first = orderLine(account, "ORD-2621-1");
+        OrderLine second = orderLine(account, "ORD-2621-2");
+        row(StockMovementType.STOCK_IN, sellerB, 5, LOT_DAY, null, null);
+        StockMovement outA = row(StockMovementType.STOCK_OUT, sellerB, -1, OUT_DAY, null, first);
+        row(StockMovementType.STOCK_OUT, sellerB, -1, OUT_DAY, null, first);
+        row(StockMovementType.STOCK_OUT, sellerB, -1, OUT_DAY, null, second);
+        lotLedgerService.rebuild(product.getId());
+
+        move(outA.getId(), ORDER_DAY).andExpect(status().isOk());
+
+        stockMovementRepository.flush();
+        assertThat(stockAllocationRepository.findByMovementIdInOrderByIdAsc(List.of(outA.getId()))).isEmpty();
     }
 }

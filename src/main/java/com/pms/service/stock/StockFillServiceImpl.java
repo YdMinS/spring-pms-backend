@@ -1,20 +1,15 @@
 package com.pms.service.stock;
 
-import com.pms.domain.LotShareUsage;
-import com.pms.domain.OrderLine;
-import com.pms.domain.PurchaseRecord;
 import com.pms.domain.Seller;
+import com.pms.domain.StockAllocation;
 import com.pms.domain.StockMovement;
-import com.pms.domain.StockMovementType;
 import com.pms.dto.request.StockFillRequest;
 import com.pms.dto.response.FillCandidateView;
 import com.pms.dto.response.FillLotView;
 import com.pms.exception.ResourceNotFoundException;
-import com.pms.repository.LotShareUsageRepository;
-import com.pms.repository.OrderLineRepository;
+import com.pms.repository.StockAllocationRepository;
 import com.pms.repository.StockMovementRepository;
 import com.pms.service.PurchaseSettingService;
-import com.pms.service.cost.CostBasisResolver;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -41,10 +36,7 @@ import java.util.stream.Collectors;
 public class StockFillServiceImpl implements StockFillService {
 
     private final StockMovementRepository stockMovementRepository;
-    private final LotShareUsageRepository lotShareUsageRepository;
-    private final OrderLineRepository orderLineRepository;
-    private final OrderLineExpander orderLineExpander;
-    private final CostBasisResolver costBasisResolver;
+    private final StockAllocationRepository stockAllocationRepository;
     private final LotLedgerService lotLedgerService;
     private final PurchaseSettingService purchaseSettingService;
 
@@ -66,14 +58,16 @@ public class StockFillServiceImpl implements StockFillService {
         }
         List<FillCandidateView> views = new ArrayList<>();
         lotsByProduct.forEach((productId, lots) -> {
-            List<StockMovement> rows = stockMovementRepository.findEmptyOutbound(productId).stream()
+            List<StockMovement> fillable = stockMovementRepository.findEmptyOutbound(productId).stream()
                     .filter(m -> m.isFillableOutbound(linkedAt)).toList();
+            Map<Long, Integer> empty = emptyQuantities(fillable);
+            List<StockMovement> rows = fillable.stream().filter(m -> empty.get(m.getId()) >= 1).toList();
             if (rows.isEmpty()) return;
             Map<Long, Integer> left = lotLedgerService.fillLots(productId).stream()
                     .collect(Collectors.toMap(l -> l.lot().getId(), LotLedgerService.LotLeft::left));
             // D32: what an earlier lot of this save checked is no longer there for the next one.
             Map<Long, Integer> open = new HashMap<>();
-            rows.forEach(m -> open.put(m.getId(), -m.getQuantity()));
+            rows.forEach(m -> open.put(m.getId(), empty.get(m.getId())));
             List<FillCandidateView.Lot> lotViews = new ArrayList<>();
             for (StockMovement lot : lots) {
                 Integer lotLeft = left.get(lot.getId());
@@ -87,14 +81,14 @@ public class StockFillServiceImpl implements StockFillService {
                     open.merge(row.getId(), -checked, Integer::sum);
                     rowViews.add(new FillCandidateView.Row(row.getId(),
                             row.getOrderLine().getOrder().getExternalOrderId(), row.getMovedOn(),
-                            orderSeller(row).getSellerName(), -row.getQuantity(), checked));
+                            orderSeller(row).getSellerName(), empty.get(row.getId()), checked));
                 }
                 lotViews.add(new FillCandidateView.Lot(lot.getId(), lot.getMovedOn(), sellerName(lot), lotLeft,
                         rowViews));
             }
             if (lotViews.isEmpty()) return;
             views.add(new FillCandidateView(productId, lots.get(0).getProduct().getProductName(), rows.size(),
-                    rows.stream().mapToInt(m -> -m.getQuantity()).sum(), lotViews));
+                    rows.stream().mapToInt(m -> empty.get(m.getId())).sum(), lotViews));
         });
         return views;
     }
@@ -102,6 +96,9 @@ public class StockFillServiceImpl implements StockFillService {
     @Override
     public List<FillLotView> lots(Long movementId) {
         StockMovement row = fillableRow(movementId, linkedAtOrThrow());
+        if (emptyQuantities(List.of(row)).get(row.getId()) < 1) {
+            throw new IllegalArgumentException("채울 수 없는 줄입니다.");
+        }
         return lotLedgerService.fillLots(row.getProduct().getId()).stream()
                 .map(l -> new FillLotView(l.lot().getId(), l.lot().getMovedOn(), sellerName(l.lot()), l.left()))
                 .toList();
@@ -156,114 +153,61 @@ public class StockFillServiceImpl implements StockFillService {
                 throw new IllegalArgumentException("남은 입고 수량(" + lotLeft + "개)보다 많습니다.");
             }
         }
+        Map<Long, Integer> emptyOf = emptyQuantities(rows.values());
         for (Map.Entry<Long, Integer> entry : byRow.entrySet()) {
-            int empty = -rows.get(entry.getKey()).getQuantity();
+            int empty = emptyOf.get(entry.getKey());
             if (entry.getValue() > empty) {
                 throw new IllegalArgumentException("빈 출고 수량(" + empty + "개)보다 많습니다.");
             }
         }
 
-        // D8 · D9 · D124: the row takes the filled pieces, the lot and the lot owner; what is still empty is a new row.
+        // FEATURE_2612_06 D33 · D36 · R8: one pinned piece per line, no split row; the rebuild keeps it first.
         LocalDateTime now = LocalDateTime.now();
         String user = currentUsername();
-        Map<Long, StockMovement> stillEmpty = new HashMap<>(rows);
         Set<Long> productIds = new LinkedHashSet<>();
-        Set<Long> undecidedLots = new LinkedHashSet<>();
-        Set<Long> lineIds = new LinkedHashSet<>();
+        List<StockAllocation> pinned = new ArrayList<>();
         for (StockFillRequest.Fill fill : request.fills()) {
             StockMovement lot = lots.get(fill.lotId());
             for (StockFillRequest.Line line : fill.lines()) {
-                StockMovement row = stillEmpty.get(line.movementId());
-                int empty = -row.getQuantity();
-                int qty = line.quantity();
-                stockMovementRepository.save(row.toBuilder()
-                        .quantity(-qty)
-                        .seller(lot.getSeller())
-                        .sourceMovement(lot)
+                StockMovement row = rows.get(line.movementId());
+                pinned.add(StockAllocation.builder()
+                        .product(row.getProduct())
+                        .movement(row)
+                        .lotMovement(lot)
+                        .shareRecord(null)
+                        // An undecided lot: null — the rebuild splits it over its shares (01 §3-3 ③).
+                        .ownerSeller(lot.getSeller())
+                        .quantity(-line.quantity())
+                        .unitPrice(lot.getUnitPrice())
                         .filledAt(now)
                         .filledBy(user)
                         .build());
-                if (qty < empty) {
-                    stillEmpty.put(line.movementId(), stockMovementRepository.save(StockMovement.builder()
-                            .product(row.getProduct())
-                            .seller(row.getSeller())
-                            .movementType(StockMovementType.STOCK_OUT)
-                            .quantity(qty - empty)
-                            .location(row.getLocation())
-                            .orderLine(row.getOrderLine())
-                            .movedOn(row.getMovedOn())
-                            .createdBy(row.getCreatedBy())
-                            .build()));
-                }
                 productIds.add(row.getProduct().getId());
-                lineIds.add(row.getOrderLine().getId());
-                if (LotLedgerServiceImpl.isUndecided(lot)) undecidedLots.add(lot.getId());
             }
         }
-        stockMovementRepository.flush();
-        // D6 · D5 · D13: the undecided lots split again, the debts follow the new sources — no notice.
-        undecidedLots.forEach(id -> lotLedgerService.resplit(stockMovementRepository.findById(id).orElseThrow()));
-        productIds.forEach(lotLedgerService::rebuildDebts);
-        lineIds.forEach(this::recost);                                                  // D10
+        stockAllocationRepository.saveAll(pinned);
+        // D25 · D5 · D13: the pieces, debts and order costs follow — no notice.
+        for (Long productId : productIds) {
+            lotLedgerService.rebuild(productId);
+        }
     }
 
-    @Override
-    @Transactional
-    public void recostFilled(Collection<Long> lotIds) {
-        if (lotIds == null || lotIds.isEmpty()) {
-            return;
+    /** R12: the empty count of each row ({@link StockCorrections#emptyQuantity}), per row id. */
+    private Map<Long, Integer> emptyQuantities(Collection<StockMovement> rows) {
+        Map<Long, Integer> empty = new HashMap<>();
+        if (rows.isEmpty()) return empty;
+        List<Long> ids = rows.stream().map(StockMovement::getId).toList();
+        Map<Long, List<StockMovement>> corrections =
+                StockCorrections.byCorrectedRow(stockMovementRepository.findByCorrectedMovementIdInOrderByIdAsc(ids));
+        Map<Long, List<StockAllocation>> pieces = new HashMap<>();
+        for (StockAllocation a : stockAllocationRepository.findByMovementIdInOrderByIdAsc(ids)) {
+            pieces.computeIfAbsent(a.getMovement().getId(), k -> new ArrayList<>()).add(a);
         }
-        Set<Long> lineIds = new LinkedHashSet<>();
-        for (StockMovement row : stockMovementRepository.findByFilledAtIsNotNullAndSourceMovementIdIn(lotIds)) {
-            lineIds.add(row.getOrderLine().getId());
+        for (StockMovement row : rows) {
+            empty.put(row.getId(), StockCorrections.emptyQuantity(row,
+                    corrections.getOrDefault(row.getId(), List.of()), pieces.getOrDefault(row.getId(), List.of())));
         }
-        lineIds.forEach(this::recost);
-    }
-
-    /**
-     * D10 · D20 · D25 · D26: one order line costed again — the filled rows' pieces at their lot's unit price (an undecided
-     * lot: each share's unit price, the undecided part at the registered price), the other rows taken from an undecided
-     * lot at the registered price, the rest by the purchase rule. A line that no longer expands keeps its cost.
-     */
-    private void recost(Long orderLineId) {
-        OrderLine line = orderLineRepository.findWithListingOptionById(orderLineId).orElse(null);
-        if (line == null) return;
-        OrderLineExpander.LineExpansion expansion =
-                orderLineExpander.expand(List.of(line), OrderLine::getOrderQty).get(orderLineId);
-        if (expansion == null || expansion.failed()) return;
-        List<StockMovement> outs = stockMovementRepository
-                .findByOrderLineIdAndMovementTypeOrderByIdAsc(orderLineId, StockMovementType.STOCK_OUT);
-        List<Long> undecidedOuts = outs.stream()
-                .filter(m -> m.getSourceMovement() != null && LotLedgerServiceImpl.isUndecided(m.getSourceMovement()))
-                .map(StockMovement::getId).toList();
-        Map<Long, List<LotShareUsage>> usages = undecidedOuts.isEmpty() ? Map.of()
-                : lotShareUsageRepository.findByOutMovementIdIn(undecidedOuts).stream()
-                .collect(Collectors.groupingBy(u -> u.getOutMovement().getId()));
-        Map<Long, List<CostBasisResolver.FilledPiece>> filled = new LinkedHashMap<>();
-        Map<Long, Integer> undecidedQty = new LinkedHashMap<>();
-        for (StockMovement out : outs) {
-            StockMovement lot = out.getSourceMovement();
-            if (lot == null) continue;
-            Long productId = out.getProduct().getId();
-            boolean undecided = LotLedgerServiceImpl.isUndecided(lot);
-            if (!out.isFilledLater()) {
-                if (undecided) undecidedQty.merge(productId, -out.getQuantity(), Integer::sum);
-                continue;
-            }
-            List<CostBasisResolver.FilledPiece> pieces = filled.computeIfAbsent(productId, k -> new ArrayList<>());
-            if (!undecided) {
-                pieces.add(new CostBasisResolver.FilledPiece(lot.getUnitPrice(), false, -out.getQuantity()));
-                continue;
-            }
-            for (LotShareUsage usage : usages.getOrDefault(out.getId(), List.of())) {
-                PurchaseRecord share = usage.getShareRecord();
-                pieces.add(share == null
-                        ? new CostBasisResolver.FilledPiece(null, true, usage.getQuantity())
-                        : new CostBasisResolver.FilledPiece(share.getUnitPrice(), false, usage.getQuantity()));
-            }
-        }
-        if (filled.isEmpty()) return;
-        costBasisResolver.refill(line, expansion.products(), filled, undecidedQty);
+        return empty;
     }
 
     /** D17: the lot owner's rows first, then the others — each part keeps day then record order. */
