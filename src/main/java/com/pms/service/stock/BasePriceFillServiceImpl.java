@@ -26,6 +26,7 @@ public class BasePriceFillServiceImpl implements BasePriceFillService {
     private final PurchaseRecordRepository purchaseRecordRepository;
     private final StockMovementRepository stockMovementRepository;
     private final LotLedgerService lotLedgerService;
+    private final CorrectionRecordPricer correctionRecordPricer;
 
     @Override
     @Transactional
@@ -42,7 +43,9 @@ public class BasePriceFillServiceImpl implements BasePriceFillService {
         BigDecimal price = product.getPrice();
         LocalDateTime now = LocalDateTime.now();
         // The amounts are computed by the entities only (FEATURE_2610_19 D135 ① round 32).
-        purchaseRecordRepository.saveAll(records.stream().map(r -> r.withBasePriceFill(price, now)).toList());
+        // FEATURE_2612_06 D19: the correction records of a filled purchase take its unit price.
+        purchaseRecordRepository.saveAll(records.stream().map(r -> r.withBasePriceFill(price, now)).toList())
+                .forEach(saved -> correctionRecordPricer.followUnitPrice(saved));
         stockMovementRepository.saveAll(lots.stream().map(m -> m.withBasePriceFill(price, now)).toList());
         purchaseRecordRepository.flush();
         stockMovementRepository.flush();

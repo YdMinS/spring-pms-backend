@@ -15,6 +15,7 @@ import com.pms.repository.StockAllocationRepository;
 import com.pms.repository.StockMovementDateEditRepository;
 import com.pms.repository.StockMovementRepository;
 import com.pms.service.PurchaseSettingService;
+import com.pms.service.coupang.SyncWindow;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -22,6 +23,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -49,7 +51,9 @@ public class StockDailyServiceImpl implements StockDailyService {
 
     @Override
     public StockDailyView daily(LocalDate date) {
-        List<StockMovement> rows = stockMovementRepository.findByMovedOnOrderByIdAsc(date);
+        // FEATURE_2612_06 D2: a correction row is never a row of its own — it shows in the row it corrects.
+        List<StockMovement> rows = stockMovementRepository.findByMovedOnOrderByIdAsc(date).stream()
+                .filter(m -> !m.isCorrection()).toList();
 
         // D130: the owners of the day's undecided intake rows.
         List<Long> undecidedIds = rows.stream().filter(LotLedgerServiceImpl::isUndecided)
@@ -70,6 +74,15 @@ public class StockDailyServiceImpl implements StockDailyService {
             }
             correctionsByRow.putAll(StockCorrections.byCorrectedRow(
                     stockMovementRepository.findByCorrectedMovementIdInOrderByIdAsc(dayIds)));
+        }
+        // FEATURE_2612_06 D44 · R21: what left the day's rows as their lot, per lot.
+        Map<Long, List<StockAllocation>> usesByLot = new HashMap<>();
+        if (!dayIds.isEmpty()) {
+            for (StockAllocation a : stockAllocationRepository.findByLotMovementIdInOrderByIdAsc(dayIds)) {
+                if (a.getQuantity() < 0) {
+                    usesByLot.computeIfAbsent(a.getLotMovement().getId(), k -> new ArrayList<>()).add(a);
+                }
+            }
         }
         // D123 ② · D136 ③: purchase-price amounts of the outgoing rows, per product, with their unit prices
         // (FEATURE_2611_17 D16 · D22).
@@ -96,7 +109,9 @@ public class StockDailyServiceImpl implements StockDailyService {
             Integer undecidedLeft = null;
             List<StockDailyRowView.Share> shareViews = List.of();
             List<StockAllocation> pieces = piecesByRow.getOrDefault(m.getId(), List.of());
-            Priced priced = priced(m, outPrices, pieces);
+            List<StockMovement> corrections = correctionsByRow.getOrDefault(m.getId(), List.of());
+            int combined = StockCorrections.effectiveQuantity(m, corrections);                 // FEATURE_2612_06 R3
+            Priced priced = priced(m, combined, outPrices, pieces);
             BigDecimal amount = priced.amount();
             if (undecided) {
                 List<PurchaseRecord> shares = sharesByLot.getOrDefault(m.getId(), List.of());
@@ -105,7 +120,7 @@ public class StockDailyServiceImpl implements StockDailyService {
                 // FEATURE_2611_18 D1 · D3: the seller cell shows each owner's name once, first-share order, with no
                 // count — every share line below already reads 「└ {seller} {N}개 · …」.
                 owners = List.copyOf(byOwner.keySet());
-                undecidedLeft = m.getQuantity() - shares.stream().mapToInt(PurchaseRecord::getQuantity).sum();
+                undecidedLeft = combined - shares.stream().mapToInt(PurchaseRecord::getQuantity).sum();
                 // FEATURE_2611_16 D8: every share is a line of its own (a 「매입가 넣기」 target); the 「영수증 없음」 ones
                 // are also 「판매자 바꾸기」 targets (FEATURE_2611_01 D15).
                 shareViews = shares.stream()
@@ -133,9 +148,12 @@ public class StockDailyServiceImpl implements StockDailyService {
             StockMovement source = m.getQuantity() < 0 ? sourceOf(pieces) : null;
             boolean sourcePriceEditable = source != null && sourcePriceEditable(source, pieces);
             // FEATURE_2612_06 R12: fillable while some of it is still empty.
-            boolean fillable = linked && m.isFillableOutbound(linkedAt) && StockCorrections.emptyQuantity(m,
-                    correctionsByRow.getOrDefault(m.getId(), List.of()), pieces) >= 1;
+            int empty = StockCorrections.emptyQuantity(m, corrections, pieces);
+            boolean fillable = linked && m.isFillableOutbound(linkedAt) && empty >= 1;
             boolean filledLater = pieces.stream().anyMatch(StockAllocation::isPinned);
+            // FEATURE_2612_06 D2 · D5 · D12 · D21 · D22 · D30 · D44: the correction, lot and use columns.
+            boolean correctable = !(m.getPurchaseRecord() != null
+                    && m.getPurchaseRecord().receiptKind() == PurchaseRecord.ReceiptKind.RECEIPT);
             views.add(new StockDailyRowView(m.getId(), m.getMovementType(), m.getReason(),
                     m.getProduct().getId(), m.getProduct().getProductName(), m.getProduct().getImageUrl(),
                     m.getQuantity(), rowSeller == null ? null : rowSeller.getId(),
@@ -146,7 +164,9 @@ public class StockDailyServiceImpl implements StockDailyService {
                     shareViews, priced.unitPrices(), priced.priceFromBase(), m.isOpeningPriceEditable(),
                     source == null ? null : source.getId(), source == null ? null : source.getMovedOn(),
                     sourcePriceEditable, editsByRow.getOrDefault(m.getId(), List.of()),
-                    fillable, filledLater));
+                    fillable, filledLater, corrections.isEmpty() ? null : combined, correctionViews(corrections),
+                    correctable, StockCorrectionServiceImpl.isAttachable(m, corrections), fillable ? empty : null,
+                    allocations(pieces), lotUses(usesByLot.getOrDefault(m.getId(), List.of()))));
         }
 
         // D147: products with an undecided quantity left among that day's purchases.
@@ -175,6 +195,58 @@ public class StockDailyServiceImpl implements StockDailyService {
         }
         return new IntakeBarcodeView(true, product.getId(), product.getProductName(), product.getPrice(),
                 product.getImageUrl());
+    }
+
+    /** FEATURE_2612_06 D2: the correction rows of a row, id order — their time on the KST wall clock. */
+    private static List<StockDailyRowView.Correction> correctionViews(List<StockMovement> corrections) {
+        return corrections.stream()
+                .map(c -> new StockDailyRowView.Correction(c.getId(), c.getQuantity(), c.getCreatedBy(),
+                        c.getCreatedAt() == null ? null : c.getCreatedAt().atZone(ZoneId.systemDefault())
+                                .withZoneSameInstant(SyncWindow.KST).toLocalDateTime(),
+                        c.getReasonNote()))
+                .toList();
+    }
+
+    /**
+     * FEATURE_2612_06 D30 · D37 · R8: the row's pieces merged per lot (count = Σ |quantity|, filled later = any pinned
+     * piece), lot day then lot id.
+     */
+    private static List<StockDailyRowView.Allocation> allocations(List<StockAllocation> pieces) {
+        Map<Long, StockDailyRowView.Allocation> byLot = new LinkedHashMap<>();
+        for (StockAllocation a : pieces) {
+            StockMovement lot = a.getLotMovement();
+            StockDailyRowView.Allocation seen = byLot.get(lot.getId());
+            byLot.put(lot.getId(), new StockDailyRowView.Allocation(lot.getId(), lot.getMovedOn(),
+                    (seen == null ? 0 : seen.quantity()) + Math.abs(a.getQuantity()),
+                    (seen != null && seen.filledLater()) || a.isPinned()));
+        }
+        return byLot.values().stream()
+                .sorted(Comparator.comparing(StockDailyRowView.Allocation::lotMovedOn)
+                        .thenComparing(StockDailyRowView.Allocation::lotId))
+                .toList();
+    }
+
+    /**
+     * FEATURE_2612_06 D44 · R21: the outgoing pieces of a lot merged per outgoing row (count = Σ |quantity|), its day
+     * then its id — the order number and the order seller (R19: the row's seller) of an order outbound only.
+     */
+    private static List<StockDailyRowView.LotUse> lotUses(List<StockAllocation> uses) {
+        Map<Long, StockMovement> outs = new LinkedHashMap<>();
+        Map<Long, Integer> counts = new HashMap<>();
+        for (StockAllocation a : uses) {
+            outs.putIfAbsent(a.getMovement().getId(), a.getMovement());
+            counts.merge(a.getMovement().getId(), Math.abs(a.getQuantity()), Integer::sum);
+        }
+        return outs.values().stream()
+                .sorted(Comparator.comparing(StockMovement::getMovedOn).thenComparing(StockMovement::getId))
+                .map(out -> {
+                    boolean order = out.getOrderLine() != null;
+                    return new StockDailyRowView.LotUse(out.getId(), out.getMovedOn(), out.getMovementType(),
+                            out.getReason(), order ? out.getOrderLine().getOrder().getExternalOrderId() : null,
+                            order && out.getSeller() != null ? out.getSeller().getSellerName() : null,
+                            counts.get(out.getId()));
+                })
+                .toList();
     }
 
     /**
@@ -252,12 +324,12 @@ public class StockDailyServiceImpl implements StockDailyService {
     }
 
     /**
-     * D123: incoming = the row's unit price × quantity; a return with pieces = Σ each piece's unit price × count
-     * (FEATURE_2612_06 D37); outgoing = {@link LotLedgerService#outgoingPrices}. null = 「미기입」. An undecided intake row is
+     * D123: incoming = the row's unit price × its combined count (FEATURE_2612_06 R3 — 0 = no unit price line); a
+     * return with pieces = Σ each piece's unit price × count (FEATURE_2612_06 D37); outgoing = {@link LotLedgerService#outgoingPrices}. null = 「미기입」. An undecided intake row is
      * {@link #undecidedAmount} instead (FEATURE_2611_16 D8). FEATURE_2611_17 D16 · D22: with the unit prices behind
      * the amount and the 「미기입」 mark of a price filled from the registered price.
      */
-    private Priced priced(StockMovement m, Map<Long, LotLedgerService.OutgoingPrice> outPrices,
+    private Priced priced(StockMovement m, int combined, Map<Long, LotLedgerService.OutgoingPrice> outPrices,
                           List<StockAllocation> pieces) {
         if (m.getQuantity() < 0) {
             LotLedgerService.OutgoingPrice out = outPrices.getOrDefault(m.getId(), LotLedgerService.OutgoingPrice.UNKNOWN);
@@ -280,8 +352,8 @@ public class StockDailyServiceImpl implements StockDailyService {
         if (unit == null) {
             return Priced.UNKNOWN;
         }
-        return new Priced(PurchaseRecord.totalOf(unit, m.getQuantity()),
-                List.of(new StockDailyRowView.UnitCount(unit, m.getQuantity())),
+        return new Priced(PurchaseRecord.totalOf(unit, combined),
+                combined == 0 ? List.of() : List.of(new StockDailyRowView.UnitCount(unit, combined)),
                 m.isPriceFromBase());
     }
 

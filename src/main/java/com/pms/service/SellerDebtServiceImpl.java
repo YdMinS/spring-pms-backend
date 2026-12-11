@@ -21,6 +21,7 @@ import com.pms.repository.StockMovementRepository;
 import com.pms.service.cost.CostPropagationService;
 import com.pms.service.price.PriceHistoryRecorder;
 import com.pms.service.stock.BasePriceFillService;
+import com.pms.service.stock.CorrectionRecordPricer;
 import com.pms.service.stock.LotLedgerService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.Authentication;
@@ -59,6 +60,7 @@ public class SellerDebtServiceImpl implements SellerDebtService {
     private final PriceHistoryRecorder priceHistoryRecorder;
     private final LotLedgerService lotLedgerService;
     private final BasePriceFillService basePriceFillService;
+    private final CorrectionRecordPricer correctionRecordPricer;
 
     @Override
     public List<SellerDebtPairView> pairs() {
@@ -163,6 +165,7 @@ public class SellerDebtServiceImpl implements SellerDebtService {
             // D144 ② ③ reflect · D143 ① mark; the amounts are computed by PurchaseRecord only (D135 ① round 32).
             PurchaseRecord saved = purchaseRecordRepository.save(
                     record.withTypedUnitPrice(request.unitPrice(), latest, now));
+            correctionRecordPricer.followUnitPrice(saved);       // FEATURE_2612_06 D19
             List<StockMovement> rows = stockMovementRepository.findByPurchaseRecordIdIn(List.of(record.getId()));
             stockMovementRepository.saveAll(rows.stream()
                     .map(m -> m.toBuilder().unitPrice(saved.getUnitPrice()).priceFromBaseAt(null).build()).toList());

@@ -48,6 +48,14 @@ import java.util.List;
  * @param fillable      an order outbound row without a lot that [입고로 채우기] may fill — stock link on and the row
  *                      written at or after the last time it was turned on (FEATURE_2611_22 D3 ② · D11 · D16 · D28)
  * @param filledLater   the row got its lot later — 「{sourceMovedOn} 입고로 나중에 채움」 (FEATURE_2611_22 D9)
+ * @param correctedQuantity the combined count with its corrections (signed, FEATURE_2612_06 D2 · R3); null = no
+ *                      correction row
+ * @param corrections   the correction rows of this row, id order (D2 · D13); empty = none
+ * @param correctable   false = an intake bound to a receipt with its photo (D5 · D21)
+ * @param attachable    an adjust − that is no correction row, has a seller and has no correction row (D12 · D22)
+ * @param emptyQuantity the empty count of a {@code fillable} row (R12); null otherwise
+ * @param allocations   the pieces of this row per lot, lot day then lot id (D30 · D37); empty = none
+ * @param lotUses       what left this row as its lot, per outgoing row, its day then its id (D44 · R21); empty = none
  */
 public record StockDailyRowView(
         Long movementId,
@@ -77,8 +85,25 @@ public record StockDailyRowView(
         boolean sourcePriceEditable,
         List<DateEdit> dateEdits,
         boolean fillable,
-        boolean filledLater
+        boolean filledLater,
+        Integer correctedQuantity,
+        List<Correction> corrections,
+        boolean correctable,
+        boolean attachable,
+        Integer emptyQuantity,
+        List<Allocation> allocations,
+        List<LotUse> lotUses
 ) {
+    /** One correction row of the row (FEATURE_2612_06 D2): its id, signed quantity, who, when (KST wall clock), note. */
+    public record Correction(Long movementId, int quantity, String correctedBy, LocalDateTime correctedAt, String note) {}
+
+    /** The pieces of the row taken from or returned into one lot, merged (FEATURE_2612_06 D30 · R8). */
+    public record Allocation(Long lotId, LocalDate lotMovedOn, int quantity, boolean filledLater) {}
+
+    /** One outgoing row that took pieces of this lot, merged (FEATURE_2612_06 D44 · R21). */
+    public record LotUse(Long movementId, LocalDate movedOn, StockMovementType movementType, StockReason reason,
+                         String orderNumber, String orderSellerName, int quantity) {}
+
     /** One day correction of the row (FEATURE_2611_21 D24): when (KST wall clock), who (login email), from → to. */
     public record DateEdit(LocalDateTime editedAt, String editedBy, LocalDate oldMovedOn, LocalDate newMovedOn) {}
 

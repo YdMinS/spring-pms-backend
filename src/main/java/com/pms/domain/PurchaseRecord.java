@@ -425,6 +425,46 @@ public class PurchaseRecord extends BaseEntity {
         return total.divide(BigDecimal.valueOf(quantity), UNIT_SCALE, RoundingMode.HALF_UP);
     }
 
+    /**
+     * The correction record of a corrected purchase intake (FEATURE_2612_06 D10 · R9): the original's product, seller,
+     * purchase day, receipt, stock link mode and unit price with {@code quantity} (the signed difference); total = unit ×
+     * quantity (scale 2, HALF_UP), null without a unit price. It never moves the base price and carries no share,
+     * debt-screen, found-stock or 「미기입」 mark.
+     */
+    public static PurchaseRecord correctionOf(PurchaseRecord original, int quantity) {
+        BigDecimal unit = original.getUnitPrice();
+        return PurchaseRecord.builder()
+                .product(original.getProduct())
+                .seller(original.getSeller())
+                .purchasedOn(original.getPurchasedOn())
+                .receipt(original.getReceipt())
+                .stockLinked(original.getStockLinked())
+                .unitPrice(unit)
+                .quantity(quantity)
+                .totalAmount(unit == null ? null : totalOf(unit, quantity))
+                .reflectToBasePrice(false)
+                .sourceMovement(null)
+                .priceFilledAt(null)
+                .foundStockAt(null)
+                .priceFromBaseAt(null)
+                .build();
+    }
+
+    /**
+     * The unit price that keeps a row's amount when only its count is corrected (FEATURE_2612_06 D9 · R10): unit ×
+     * old combined count, spread over the new combined count. A null unit stays null; a combined count below 1 keeps
+     * the unit as it is.
+     */
+    public static BigDecimal keptAmountUnit(BigDecimal unit, int oldCombined, int newCombined) {
+        if (unit == null) {
+            return null;
+        }
+        if (oldCombined < 1 || newCombined < 1) {
+            return unit;
+        }
+        return unitOfTotal(totalOf(unit, oldCombined), newCombined);
+    }
+
     /** A typed unit price at the stored scale (4, HALF_UP) — the lot rows without a purchase record use it too (D141 ①). */
     public static BigDecimal typedUnit(BigDecimal typedUnitPrice) {
         return typedUnitPrice.setScale(UNIT_SCALE, RoundingMode.HALF_UP);
