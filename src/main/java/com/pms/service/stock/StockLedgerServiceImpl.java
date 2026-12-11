@@ -1,25 +1,26 @@
 package com.pms.service.stock;
 
 import com.pms.domain.ClaimType;
-import com.pms.domain.LotShareUsage;
 import com.pms.domain.OrderClaim;
 import com.pms.domain.Product;
 import com.pms.domain.PurchaseRecord;
 import com.pms.domain.Seller;
+import com.pms.domain.StockAllocation;
 import com.pms.domain.StockMovement;
 import com.pms.domain.StockMovementType;
 import com.pms.domain.StockReason;
 import com.pms.dto.request.StockMovementRequest;
+import com.pms.dto.response.AllocationTransfer;
 import com.pms.dto.response.PurchaseCandidateView;
 import com.pms.dto.response.ReturnCandidateView;
 import com.pms.dto.response.StockBalanceView;
 import com.pms.dto.response.StockMovementView;
 import com.pms.exception.ResourceNotFoundException;
-import com.pms.repository.LotShareUsageRepository;
 import com.pms.repository.OrderClaimRepository;
 import com.pms.repository.ProductRepository;
 import com.pms.repository.PurchaseRecordRepository;
 import com.pms.repository.SellerRepository;
+import com.pms.repository.StockAllocationRepository;
 import com.pms.repository.StockMovementRepository;
 import com.pms.service.PurchaseSettingService;
 import com.pms.service.masterstock.MasterUnitStockAdjuster;
@@ -32,11 +33,15 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -50,8 +55,8 @@ import java.util.stream.Collectors;
  * write transaction.
  * Entities have no setters — nothing is mutated, rows are only appended.
  *
- * <p>FEATURE_2610_19: a disposal, an adjust − and a matched return may be written as several rows, one per lot
- * ({@link LotLedgerService}, D50 · D139 ⑤); {@link #record} returns the first of them.
+ * <p>FEATURE_2612_06 D30: {@link #record} writes one row and rebuilds the product ({@link LotLedgerService#rebuild}) —
+ * which lots the row used lives in {@code stock_allocation}.
  */
 @Service
 @Transactional(readOnly = true)
@@ -68,7 +73,7 @@ public class StockLedgerServiceImpl implements StockLedgerService {
     private final SellerRepository sellerRepository;
     private final PurchaseSettingService purchaseSettingService;
     private final LotLedgerService lotLedgerService;
-    private final LotShareUsageRepository lotShareUsageRepository;
+    private final StockAllocationRepository stockAllocationRepository;
     private final MasterUnitStockAdjuster masterUnitStockAdjuster;
 
     @Override
@@ -84,59 +89,51 @@ public class StockLedgerServiceImpl implements StockLedgerService {
         Seller seller = resolveSeller(request, type, orderClaim, purchaseRecord);
         int signed = signedQuantity(type, request.quantity());
 
-        List<LotSlice> slices;
         if (type == StockMovementType.DISPOSAL || (type == StockMovementType.ADJUST && signed < 0)) {
             // FEATURE_2611_22 D34 · D35 · D36: with the stock link on, never below the seller's on-hand balance or what
             // is left of the seller's decided lots, whichever is smaller.
             if (purchaseSettingService.isStockLinked()) {
-                long onHand = balances(product.getId(), seller.getId(), null).stream()
-                        .mapToLong(StockBalanceView::onHand).sum();
-                long limit = Math.min(onHand, lotLedgerService.ownLeft(product, seller));
+                long limit = ownStockLimit(product, seller);
                 if (Math.abs(signed) > limit) {
                     throw new IllegalArgumentException("남은 재고 수량(" + limit + "개)보다 많습니다.");
                 }
             }
-            // FEATURE_2610_19 D50: the row seller's own lots, oldest first.
-            slices = lotLedgerService.allocateOwn(product, seller, Math.abs(signed));
-        } else if (type == StockMovementType.RETURN_IN && orderClaim.getOrderLine() != null) {
-            // FEATURE_2610_19 D139 · D142: back into the order line's own lots, the rest becomes new lots.
-            slices = lotLedgerService.allocateReturn(orderClaim.getOrderLine(), product, seller, signed);
-        } else {
-            slices = List.of(new LotSlice(null, seller, Math.abs(signed),
-                    resolveUnitPrice(request, type, product, purchaseRecord, signed)));
         }
 
         // FEATURE_2611_17 D25: an 「기타」 intake without an amount carries the registered price, marked 「미기입」.
         LocalDateTime priceFromBaseAt = isEtcFilledFromBase(request, type, product) ? LocalDateTime.now() : null;
-        StockMovement first = null;
-        for (LotSlice slice : slices) {
-            StockMovement saved = stockMovementRepository.save(StockMovement.builder()
-                    .product(product)
-                    .seller(slice.seller())
-                    .movementType(type)
-                    .quantity(signed < 0 ? -slice.quantity() : slice.quantity())
-                    .location(StockLocationPolicy.resolve(product))
-                    .reason(request.reason())
-                    .reasonNote(request.reasonNote())
-                    .unitPrice(slice.unitPrice())
-                    .priceFromBaseAt(priceFromBaseAt)
-                    .sourceMovement(slice.source())
-                    .orderClaim(orderClaim)
-                    .purchaseRecord(purchaseRecord)
-                    .movedOn(request.movedOn())
-                    .createdBy(currentUsername())
-                    .build());
-            if (first == null) {
-                first = saved;
-            }
-        }
+        // FEATURE_2612_06 D30: one row; which lots it used is written by the rebuild below (D24 · D25).
+        StockMovement saved = stockMovementRepository.save(StockMovement.builder()
+                .product(product)
+                .seller(seller)
+                .movementType(type)
+                .quantity(signed)
+                .location(StockLocationPolicy.resolve(product))
+                .reason(request.reason())
+                .reasonNote(request.reasonNote())
+                .unitPrice(resolveUnitPrice(request, type, product, purchaseRecord, signed))
+                .priceFromBaseAt(priceFromBaseAt)
+                .orderClaim(orderClaim)
+                .purchaseRecord(purchaseRecord)
+                .movedOn(request.movedOn())
+                .createdBy(currentUsername())
+                .build());
+        stockMovementRepository.flush();
+        lotLedgerService.rebuild(product.getId());
         // FEATURE_2612_03 / D40 · D42: a return intake or an exchange shipment moves the claim line's master unit stock.
         if ((type == StockMovementType.RETURN_IN
                 || (type == StockMovementType.DISPOSAL && request.reason() == StockReason.EXCHANGE_SHIP))
                 && orderClaim != null) {
             masterUnitStockAdjuster.onClaimStockRecorded(orderClaim.getOrderLine(), product.getId(), signed);
         }
-        return toView(first);
+        return toView(saved);
+    }
+
+    @Override
+    public long ownStockLimit(Product product, Seller seller) {
+        long onHand = balances(product.getId(), seller.getId(), null).stream()
+                .mapToLong(StockBalanceView::onHand).sum();
+        return Math.min(onHand, lotLedgerService.ownLeft(product, seller));
     }
 
     /**
@@ -158,6 +155,7 @@ public class StockLedgerServiceImpl implements StockLedgerService {
                 .movedOn(record.getPurchasedOn())
                 .createdBy(currentUsername())
                 .build());
+        lotLedgerService.rebuild(record.getProduct().getId());
         return toView(saved);
     }
 
@@ -166,27 +164,19 @@ public class StockLedgerServiceImpl implements StockLedgerService {
         // Blank -> null: "%%" would look like a broken filter and is indistinguishable from
         // "user typed only spaces", which then gets reported as a bug.
         // The (product × seller) grouping itself lives in the JPQL (2609_29 D5).
-        // FEATURE_2610_19 D131: an assigned share of an undecided row belongs to its owner — move what is left of each
-        // share from the 「판매자 미정」 row (seller null) to the owner's row, then apply the seller filter.
+        // FEATURE_2610_19 D131: an assigned share of an undecided row belongs to its owner — move each whole share from
+        // the 「판매자 미정」 row (seller null) to the owner's row; FEATURE_2612_06 R15 · D41: then every piece moves from
+        // the row seller to the piece owner; then apply the seller filter.
         // FEATURE_2611_02 D1 · D10: before that filter, drop a 「판매자 미정」 row at 0 whose product has no undecided
         // purchase left (everything went to sellers). D33: the purchase-price amount comes last, for the rows shown.
         List<StockBalanceView> rows = stockMovementRepository.findBalances(productId, null, blankToNull(keyword));
         Map<String, StockBalanceView> byKey = new LinkedHashMap<>();
         rows.forEach(r -> byKey.put(r.productId() + ":" + r.sellerId(), r));
         Set<Long> shownProducts = rows.stream().map(StockBalanceView::productId).collect(Collectors.toSet());
-        Map<Long, Integer> usedByShare = new HashMap<>();
         List<PurchaseRecord> shares = purchaseRecordRepository.findAllShares().stream()
                 .filter(s -> shownProducts.contains(s.getProduct().getId())).toList();
-        if (!shares.isEmpty()) {
-            for (LotShareUsage usage : lotShareUsageRepository.findByInMovementIdIn(
-                    shares.stream().map(s -> s.getSourceMovement().getId()).distinct().toList())) {
-                if (usage.getShareRecord() != null) {
-                    usedByShare.merge(usage.getShareRecord().getId(), usage.getQuantity(), Integer::sum);
-                }
-            }
-        }
         for (PurchaseRecord share : shares) {
-            long left = share.getQuantity() - usedByShare.getOrDefault(share.getId(), 0);
+            long left = share.getQuantity();
             Long product = share.getProduct().getId();
             StockBalanceView undecided = byKey.get(product + ":null");
             String productName = undecided != null ? undecided.productName() : share.getProduct().getProductName();
@@ -198,6 +188,7 @@ public class StockLedgerServiceImpl implements StockLedgerService {
                     share.getSeller().getId(), share.getSeller().getSellerName(),
                     (owner == null ? 0 : owner.onHand()) + left));
         }
+        moveAllocations(byKey, shownProducts);
         // D5: the undecided purchase quantity left per product — a product missing from the result has 0.
         Map<Long, Long> undecidedLeft = new HashMap<>();
         if (!shownProducts.isEmpty()) {
@@ -218,13 +209,165 @@ public class StockLedgerServiceImpl implements StockLedgerService {
                 .toList();
     }
 
+    /**
+     * R15 · D41: each piece's quantity moves from the row seller's line to the piece owner's line — only for the shown
+     * products; a missing (product, seller) line starts at 0.
+     */
+    private void moveAllocations(Map<String, StockBalanceView> byKey, Set<Long> shownProducts) {
+        List<AllocationTransfer> transfers = stockAllocationRepository.findOwnerTransfers().stream()
+                .filter(t -> shownProducts.contains(t.productId()))
+                .filter(t -> !Objects.equals(t.ownerSellerId(), t.rowSellerId()))
+                .toList();
+        if (transfers.isEmpty()) return;
+        Set<Long> newSellerIds = new LinkedHashSet<>();
+        for (AllocationTransfer t : transfers) {
+            for (Long id : new Long[]{t.ownerSellerId(), t.rowSellerId()}) {
+                if (id != null && !byKey.containsKey(t.productId() + ":" + id)) newSellerIds.add(id);
+            }
+        }
+        Map<Long, String> names = new HashMap<>();
+        if (!newSellerIds.isEmpty()) {
+            sellerRepository.findAllById(newSellerIds).forEach(s -> names.put(s.getId(), s.getSellerName()));
+        }
+        for (AllocationTransfer t : transfers) {
+            addOnHand(byKey, names, t.productId(), t.ownerSellerId(), t.quantity());
+            addOnHand(byKey, names, t.productId(), t.rowSellerId(), -t.quantity());
+        }
+    }
+
+    private static void addOnHand(Map<String, StockBalanceView> byKey, Map<Long, String> names, Long productId,
+                                  Long sellerId, long delta) {
+        String key = productId + ":" + sellerId;
+        StockBalanceView line = byKey.get(key);
+        if (line == null) {
+            StockBalanceView first = byKey.values().stream()
+                    .filter(r -> r.productId().equals(productId)).findFirst().orElseThrow();
+            line = new StockBalanceView(productId, first.productName(), first.imageUrl(), sellerId,
+                    sellerId == null ? null : names.get(sellerId), 0);
+        }
+        byKey.put(key, new StockBalanceView(productId, line.productName(), line.imageUrl(), line.sellerId(),
+                line.sellerName(), line.onHand() + delta));
+    }
+
     @Override
     public List<StockMovementView> history(Long productId, Long sellerId, LocalDate from, LocalDate to) {
         LocalDate end = (to != null) ? to : LocalDate.now();
         LocalDate start = (from != null) ? from : end.minusDays(DEFAULT_HISTORY_DAYS);
-        return stockMovementRepository.findHistory(productId, sellerId, start, end).stream()
-                .map(this::toView)
+        List<StockMovement> rows = stockMovementRepository.findHistory(productId, sellerId, start, end);
+        if (sellerId == null) {
+            // R20 · D46 ①: an order outbound row once, with its corrections merged; every other row as stored.
+            List<Long> outIds = rows.stream()
+                    .filter(m -> !m.isCorrection() && m.getMovementType() == StockMovementType.STOCK_OUT)
+                    .map(StockMovement::getId).toList();
+            Map<Long, List<StockMovement>> correctionsOf = outIds.isEmpty() ? Map.of()
+                    : StockCorrections.byCorrectedRow(stockMovementRepository.findByCorrectedMovementIdInOrderByIdAsc(outIds));
+            Set<Long> merged = new HashSet<>();
+            correctionsOf.values().forEach(list -> list.forEach(c -> merged.add(c.getId())));
+            List<StockMovementView> views = new ArrayList<>();
+            for (StockMovement m : rows) {
+                if (merged.contains(m.getId())) continue;
+                if (m.getMovementType() != StockMovementType.STOCK_OUT) {
+                    views.add(toView(m));
+                    continue;
+                }
+                List<StockMovement> corrections = correctionsOf.getOrDefault(m.getId(), List.of());
+                views.add(toView(m, sellerIdOf(m), sellerNameOf(m),
+                        StockCorrections.effectiveQuantity(m, corrections), null, null, null,
+                        mergedRowsOf(m, corrections)));
+            }
+            return views;
+        }
+
+        // R20 · D45 · D46 · D47 · D48: one row per ledger row with its corrections merged, seen from seller S.
+        List<StockMovement> shown = rows.stream().filter(m -> !m.isCorrection()).toList();
+        Map<Long, List<StockMovement>> correctionsOf = shown.isEmpty() ? Map.of()
+                : StockCorrections.byCorrectedRow(stockMovementRepository.findByCorrectedMovementIdInOrderByIdAsc(
+                shown.stream().map(StockMovement::getId).toList()));
+        List<Long> outIds = shown.stream().filter(m -> m.getMovementType() == StockMovementType.STOCK_OUT)
+                .map(StockMovement::getId).toList();
+        Map<Long, List<StockAllocation>> piecesOf = new HashMap<>();
+        if (!outIds.isEmpty()) {
+            for (StockAllocation a : stockAllocationRepository.findByMovementIdInOrderByIdAsc(outIds)) {
+                piecesOf.computeIfAbsent(a.getMovement().getId(), k -> new ArrayList<>()).add(a);
+            }
+        }
+        List<StockMovementView> views = new ArrayList<>();
+        for (StockMovement m : shown) {
+            List<StockMovement> corrections = correctionsOf.getOrDefault(m.getId(), List.of());
+            int combined = StockCorrections.effectiveQuantity(m, corrections);
+            List<StockMovementView.MergedRow> mergedRows = mergedRowsOf(m, corrections);
+            if (m.getMovementType() != StockMovementType.STOCK_OUT) {
+                // ③ D46 ⑤ ⑥ · D47 ①
+                views.add(toView(m, sellerIdOf(m), sellerNameOf(m), combined, combined, null, null, mergedRows));
+                continue;
+            }
+            List<StockAllocation> pieces = piecesOf.getOrDefault(m.getId(), List.of());
+            String orderNote = (m.getOrderLine() == null ? "" : "주문 " + m.getOrderLine().getOrder().getExternalOrderId()
+                    + " · ") + (-combined) + "개";
+            if (m.getSeller() != null && sellerId.equals(m.getSeller().getId())) {
+                // ① the order seller's row: what it borrowed, grouped by counterpart in first-piece order.
+                Map<String, Integer> borrowed = new LinkedHashMap<>();
+                int b = 0;
+                for (StockAllocation piece : pieces) {
+                    String counterpart = counterpartName(piece, sellerId);
+                    if (counterpart == null) continue;
+                    int count = Math.abs(piece.getQuantity());
+                    b += count;
+                    borrowed.merge(counterpart, count, Integer::sum);
+                }
+                String shareNote = null;
+                if (b > 0) {
+                    String counterparts = borrowed.size() == 1 ? borrowed.keySet().iterator().next()
+                            : borrowed.entrySet().stream().map(e -> e.getKey() + " " + e.getValue())
+                            .collect(Collectors.joining(" · "));
+                    shareNote = "빌림 " + b + " (" + counterparts + ")";
+                }
+                views.add(toView(m, sellerId, m.getSeller().getSellerName(), combined, combined + b, shareNote,
+                        orderNote, mergedRows));
+                continue;
+            }
+            // ② another seller's order outbound row that took S's goods.
+            int lent = 0;
+            String ownerName = null;
+            for (StockAllocation piece : pieces) {
+                if (piece.getOwnerSeller() == null || !sellerId.equals(piece.getOwnerSeller().getId())) continue;
+                lent += Math.abs(piece.getQuantity());
+                if (ownerName == null) ownerName = piece.getOwnerSeller().getSellerName();
+            }
+            String shareNote = m.getSeller() == null ? "빌려줌 " + lent
+                    : "빌려줌 " + lent + " (" + m.getSeller().getSellerName() + ")";
+            views.add(toView(m, sellerId, ownerName, combined, -lent, shareNote, orderNote, mergedRows));
+        }
+        return views;
+    }
+
+    /** Who an order outbound piece was borrowed from in the history of sellerId — null = the seller's own stock; an undecided lot counts as 「영수증 미등록」 even for the seller's own share (FEATURE_2612_06 D46 ③ · D47). */
+    private static String counterpartName(StockAllocation piece, Long sellerId) {
+        boolean own = piece.getOwnerSeller() != null && sellerId.equals(piece.getOwnerSeller().getId());
+        if (piece.getOwnerSeller() == null || (own && LotLedgerServiceImpl.isUndecided(piece.getLotMovement()))) {
+            return "영수증 미등록";
+        }
+        return own ? null : piece.getOwnerSeller().getSellerName();
+    }
+
+    /** The ledger rows a history row merged — the row and its corrections, each on its own day; empty without corrections (FEATURE_2612_06 D49). */
+    private static List<StockMovementView.MergedRow> mergedRowsOf(StockMovement row, List<StockMovement> corrections) {
+        if (corrections.isEmpty()) return List.of();
+        List<StockMovement> all = new ArrayList<>(corrections);
+        all.add(row);
+        all.sort(Comparator.comparing(StockMovement::getMovedOn).thenComparing(StockMovement::getId));
+        return all.stream()
+                .map(m -> new StockMovementView.MergedRow(m.getId(), m.getMovedOn(), m.getMovementType(), m.getReason(),
+                        m.getQuantity()))
                 .toList();
+    }
+
+    private static Long sellerIdOf(StockMovement m) {
+        return m.getSeller() == null ? null : m.getSeller().getId();
+    }
+
+    private static String sellerNameOf(StockMovement m) {
+        return m.getSeller() == null ? null : m.getSeller().getSellerName();
     }
 
     @Override
@@ -438,15 +581,20 @@ public class StockLedgerServiceImpl implements StockLedgerService {
     }
 
     private StockMovementView toView(StockMovement m) {
+        return toView(m, sellerIdOf(m), sellerNameOf(m), m.getQuantity(), null, null, null, List.of());
+    }
+
+    private StockMovementView toView(StockMovement m, Long sellerId, String sellerName, int quantity, Integer ownQuantity,
+                                     String shareNote, String orderNote, List<StockMovementView.MergedRow> mergedRows) {
         return new StockMovementView(
                 m.getId(),
                 m.getProduct().getId(),
                 m.getProduct().getProductName(),
                 m.getProduct().getImageUrl(),
-                m.getSeller() == null ? null : m.getSeller().getId(),
-                m.getSeller() == null ? null : m.getSeller().getSellerName(),
+                sellerId,
+                sellerName,
                 m.getMovementType(),
-                m.getQuantity(),
+                quantity,
                 m.getReason(),
                 m.getReasonNote(),
                 m.getUnitPrice(),
@@ -455,7 +603,11 @@ public class StockLedgerServiceImpl implements StockLedgerService {
                 m.getPurchaseRecord() == null ? null : m.getPurchaseRecord().getId(),
                 m.getMovedOn(),
                 m.getCreatedBy(),
-                List.of());
+                List.of(),
+                ownQuantity,
+                shareNote,
+                orderNote,
+                mergedRows);
     }
 
     private static String blankToNull(String value) {

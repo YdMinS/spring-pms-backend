@@ -8,8 +8,8 @@ import org.hibernate.annotations.TenantId;
  * How many pieces of one outgoing row came out of which owner's share of an undecided intake row
  * (FEATURE_2610_19 D131).
  *
- * <p>🔴 A calculation result: {@code LotLedgerService.resplit} deletes and rewrites every row of one intake row when
- * an assignment or an owner change touches it. The ledger rows themselves are never edited for this (D125).
+ * <p>🔴 Legacy (FEATURE_2612_06 D30): no longer written — {@code LotLedgerService.rebuild} only deletes this product's
+ * rows; the pieces live in {@code stock_allocation}.
  *
  * <p>{@code shareRecord} = the assigned purchase record (its seller is the owner); null = the part still undecided.
  */

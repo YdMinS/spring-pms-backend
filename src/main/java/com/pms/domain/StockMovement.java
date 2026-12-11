@@ -149,8 +149,8 @@ public class StockMovement extends BaseEntity {
     /**
      * The lot (incoming row) this row used (FEATURE_2610_19 D42): an outbound, disposal or adjust− row takes goods
      * out of it, a matched return row puts goods back into it (D139 ②). null = no lot was used (D48 ③) or the row is
-     * itself a lot. Written once and never re-pointed (D125); an order outbound row without one may get it once later
-     * ({@code StockFillService}, FEATURE_2611_22 D9), then it stays.
+     * itself a lot. Legacy (FEATURE_2612_06 D30): no longer written — where a row took its goods from lives in
+     * {@code stock_allocation}; changeset 140 copied the old values there.
      */
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "source_movement_id")
@@ -179,8 +179,8 @@ public class StockMovement extends BaseEntity {
     private LocalDateTime priceFromBaseAt;
 
     /**
-     * Set when this order outbound row got its lot later — 「○월 ○일 입고로 나중에 채움」 (FEATURE_2611_22 D9). null = the
-     * row was written with its lot, or still has none.
+     * Legacy (FEATURE_2612_06 D33): no longer written — a person's fill is a pinned piece of {@code stock_allocation};
+     * changeset 140 copied these values there.
      */
     @Column(name = "filled_at")
     private LocalDateTime filledAt;
@@ -243,24 +243,20 @@ public class StockMovement extends BaseEntity {
     }
 
     /**
-     * An order outbound row still without a lot that may be filled (FEATURE_2611_22 D11 · D16 · D28): written at or
+     * An order outbound row that may be filled while some of it is still empty (FEATURE_2612_06 R12 — the caller checks
+     * the empty count) (FEATURE_2611_22 D11 · D16 · D28): written at or
      * after {@code stockLinkedAt}, the last time the stock link was turned on (null = on from the start). The caller
      * checks that the stock link is on now.
      */
     public boolean isFillableOutbound(LocalDateTime stockLinkedAt) {
         return movementType == StockMovementType.STOCK_OUT && quantity != null && quantity < 0
-                && sourceMovement == null && orderLine != null
+                && orderLine != null
                 && (stockLinkedAt == null || (getCreatedAt() != null && !getCreatedAt().isBefore(stockLinkedAt)));
     }
 
     /** A correction row (FEATURE_2612_06 R1): it corrects another row and is never a row of its own. */
     public boolean isCorrection() {
         return correctedMovement != null;
-    }
-
-    /** The row got its lot later (FEATURE_2611_22 D9). */
-    public boolean isFilledLater() {
-        return filledAt != null;
     }
 
     /** Whether the unit price was filled from the registered price — the 「미기입」 mark (FEATURE_2611_17 D22). */

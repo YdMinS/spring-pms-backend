@@ -19,6 +19,7 @@ import com.pms.repository.PurchaseRecordRepository;
 import com.pms.repository.SellerDebtRepository;
 import com.pms.repository.ShipmentParcelItemRepository;
 import com.pms.repository.ShoppingListItemRepository;
+import com.pms.repository.StockAllocationRepository;
 import com.pms.repository.StockMovementRepository;
 import com.pms.service.stock.BasePriceFillService;
 import com.pms.service.stock.LotLedgerService;
@@ -70,6 +71,7 @@ public class ProductMergeService {
     private final ProductMergeSnapshotWriter snapshotWriter;
     private final PurchaseRecordRepository purchaseRecordRepository;
     private final StockMovementRepository stockMovementRepository;
+    private final StockAllocationRepository stockAllocationRepository;
     private final ShipmentParcelItemRepository shipmentParcelItemRepository;
     private final ProductImageRepository productImageRepository;
     private final PriceChangeLogRepository priceChangeLogRepository;
@@ -141,9 +143,10 @@ public class ProductMergeService {
         }
         if (transfer.stockMovements()) {
             moved.put("stockMovements", stockMovementRepository.reassignProduct(target, sourceId));
-            // FEATURE_2610_19 D132: the lots changed product — rewrite the debts of both products.
-            lotLedgerService.rebuildDebts(sourceId);
-            lotLedgerService.rebuildDebts(target.getId());
+            stockAllocationRepository.reassignProduct(target, sourceId);
+            // FEATURE_2612_06 D25: the rows and their pieces changed product — rebuild both products.
+            lotLedgerService.rebuild(sourceId);
+            lotLedgerService.rebuild(target.getId());
         }
         if (transfer.shipmentItems()) {
             moved.put("shipmentItems", shipmentParcelItemRepository.reassignProduct(target, sourceId));

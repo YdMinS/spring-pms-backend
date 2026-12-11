@@ -188,7 +188,7 @@ class StockOutboundControllerTest extends BaseIntegrationTest {
 
     /**
      * FEATURE_2610_19 D33 · D34 · D49 · D124: with the stock link on and no own stock, the confirm uses another
-     * seller's lot, writes the row under that seller and returns the debt notice.
+     * seller's lot, writes the row under the order seller (FEATURE_2612_06 R19) and returns the debt notice.
      */
     @Test
     void testConfirmBorrowsOtherSellersLotAndReturnsNotice() throws Exception {
@@ -205,7 +205,7 @@ class StockOutboundControllerTest extends BaseIntegrationTest {
                         .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON).content(confirmBody(2)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data[0].sellerId").value(lender.getId()))
+                .andExpect(jsonPath("$.data[0].sellerId").value(sellerId))
                 .andExpect(jsonPath("$.data[0].notices[0]").value("이웃상회 재고 2개 사용(채무 ₩3,000)"));
     }
 

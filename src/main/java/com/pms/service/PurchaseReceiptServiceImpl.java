@@ -28,7 +28,6 @@ import com.pms.service.cost.CostPropagationService;
 import com.pms.service.stock.BasePriceFillService;
 import com.pms.service.stock.LotLedgerService;
 import com.pms.service.stock.StockDateEditService;
-import com.pms.service.stock.StockFillService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -77,7 +76,6 @@ public class PurchaseReceiptServiceImpl implements PurchaseReceiptService {
     private final LotLedgerService lotLedgerService;
     private final BasePriceFillService basePriceFillService;
     private final StockDateEditService stockDateEditService;
-    private final StockFillService stockFillService;
 
     @Override
     @Transactional
@@ -173,8 +171,7 @@ public class PurchaseReceiptServiceImpl implements PurchaseReceiptService {
                 .toList());
 
         // D101: a new payer seller takes the stock rows of those lines; their quantity and price stay.
-        // FEATURE_2610_19 D149 · D132: the rows that used those lots follow too, assigned shares (D130) re-split their
-        // undecided lots, and the debts of the touched products are rewritten.
+        // FEATURE_2610_19 D149 · FEATURE_2612_06 D25: the lots take the new payer, then the touched products are rebuilt.
         if (payerChanged && !lines.isEmpty()) {
             List<StockMovement> movements = stockMovementRepository
                     .findByPurchaseRecordIdIn(lines.stream().map(PurchaseRecord::getId).toList());
@@ -272,7 +269,7 @@ public class PurchaseReceiptServiceImpl implements PurchaseReceiptService {
     /**
      * 「판매자 바꾸기」 (FEATURE_2611_01 D7 · D15): the rows and shares take the new seller — a row's purchase record and
      * every stock row of that record too — then {@link LotLedgerService#moveOwner} moves the rows that used them,
-     * re-splits the shares' lots and rewrites the debts (D6 · FEATURE_2610_19 D132 · D149).
+     * and rebuilds the touched products (FEATURE_2612_06 D25).
      */
     @Override
     @Transactional
@@ -402,8 +399,6 @@ public class PurchaseReceiptServiceImpl implements PurchaseReceiptService {
         // D3 · D6 · D19: retype each line with an amount, in the order sent. The amounts are computed by
         // PurchaseRecord only (D135 ① round 32).
         Set<Long> productIds = new LinkedHashSet<>();
-        Map<Long, StockMovement> lots = new LinkedHashMap<>();
-        Set<Long> pricedLots = new LinkedHashSet<>();
         for (int index = 0; index < records.size(); index++) {
             PurchaseRecord record = records.get(index);
             PurchasePriceRequest.Line line = request.lines().get(index);
@@ -418,16 +413,11 @@ public class PurchaseReceiptServiceImpl implements PurchaseReceiptService {
             List<StockMovement> rows = stockMovementRepository.findByPurchaseRecordIdIn(List.of(record.getId()));
             stockMovementRepository.saveAll(rows.stream()       // FEATURE_2611_17 D22: a typed price drops 「미기입」
                     .map(m -> m.toBuilder().unitPrice(saved.getUnitPrice()).priceFromBaseAt(null).build()).toList());
-            rows.forEach(m -> pricedLots.add(m.getId()));
             if (latest) {
                 costPropagationService.updateBasePrice(saved);           // D3 — history PURCHASE_UPDATE
             }
             records.set(index, saved);
             productIds.add(record.getProduct().getId());
-            if (record.getSourceMovement() != null) {
-                lots.putIfAbsent(record.getSourceMovement().getId(), record.getSourceMovement());
-                pricedLots.add(record.getSourceMovement().getId());
-            }
         }
 
         Long receiptId = null;
@@ -448,10 +438,10 @@ public class PurchaseReceiptServiceImpl implements PurchaseReceiptService {
 
         purchaseRecordRepository.flush();
         stockMovementRepository.flush();
-        // D6: a retyped share re-splits its undecided lot, then the touched products' debts are rewritten.
-        lots.values().forEach(lotLedgerService::resplit);
-        productIds.forEach(lotLedgerService::rebuildDebts);
-        stockFillService.recostFilled(pricedLots);       // FEATURE_2611_22 D22 · D25: the orders those lots filled later
+        // FEATURE_2612_06 D25: the touched products are rebuilt — pieces, debts and order costs.
+        for (Long productId : productIds) {
+            lotLedgerService.rebuild(productId);         // FEATURE_2612_06 D25
+        }
         return new ReceiptCreateResult(receiptId);
     }
 
@@ -587,8 +577,7 @@ public class PurchaseReceiptServiceImpl implements PurchaseReceiptService {
             basePriceFillService.fillEmptyPrices(productId);
         }
         stockMovementRepository.flush();
-        lotLedgerService.rebuildDebts(productId);
-        stockFillService.recostFilled(List.of(row.getId()));
+        lotLedgerService.rebuild(productId);             // FEATURE_2612_06 D25
     }
 
     /** What of one undecided intake row no receipt took yet (D121 ①): its record minus the assigned records. */
@@ -623,7 +612,7 @@ public class PurchaseReceiptServiceImpl implements PurchaseReceiptService {
      * Per line: take the quantity from the day's intake rows, lowest record order first (D130); each part becomes one
      * purchase record of {@code owner} pointing at its intake row (found stock when {@code foundStockAt} is set), and
      * the intake row's undecided record gets the same quantity as a minus row. No stock row is written (D125). Then the
-     * touched rows are re-split and the debts rewritten (D131 · D132).
+     * touched products are rebuilt (FEATURE_2612_06 D25).
      */
     private void writeAssignment(Map<Long, List<StockMovement>> intakeByProduct, List<ReceiptLineRequest> lines,
                                  Seller owner, LocalDate purchasedOn, PurchaseReceipt receipt,
@@ -657,13 +646,10 @@ public class PurchaseReceiptServiceImpl implements PurchaseReceiptService {
             }
         }
         purchaseRecordRepository.flush();
-        // D130 · D131 · D132: the owners of those intake rows changed — re-split them and rewrite the debts.
-        for (StockMovement intake : touched) {
-            lotLedgerService.resplit(intake);
+        // D130 · FEATURE_2612_06 D25: the owners of those intake rows changed — rebuild the touched products.
+        for (Long productId : touched.stream().map(m -> m.getProduct().getId()).distinct().toList()) {
+            lotLedgerService.rebuild(productId);         // FEATURE_2612_06 D25
         }
-        touched.stream().map(m -> m.getProduct().getId()).distinct().forEach(lotLedgerService::rebuildDebts);
-        // FEATURE_2611_22 D25: the orders those intake rows filled later take the new share prices.
-        stockFillService.recostFilled(touched.stream().map(StockMovement::getId).toList());
     }
 
     /** 「영수증 없이 판매자 정하기」 · 「판매자 바꾸기」 seller — required, never back to 「미정」 (FEATURE_2610_19 D116 ⑤). */

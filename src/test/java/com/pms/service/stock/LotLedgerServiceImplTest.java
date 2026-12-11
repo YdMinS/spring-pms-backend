@@ -85,163 +85,49 @@ class LotLedgerServiceImplTest {
         product = em.persist(Product.builder().productName("양말").price(new BigDecimal("1000")).build());
     }
 
-    /** D32 · D33: the order seller's own lots go first, oldest first; no debt. */
+    /** D49 · D137: after a rebuild the notice of each borrowed piece comes back per outbound row. */
     @Test
-    void allocateOutbound_ownLotsFirstOldestFirst() {
-        StockMovement older = lot(sellerA, 2, "900", DAY.minusDays(2));
-        StockMovement newer = lot(sellerA, 5, "800", DAY.minusDays(1));
-        lot(sellerB, 5, "2000", DAY.minusDays(3));
+    void notices_afterRebuildReturnsDebtTextPerOutRow() {
+        lot(sellerB, 1, "1500", DAY.minusDays(1));
+        StockMovement out = outOn(DAY, 1, orderLine());
+        lotLedgerService.rebuild(product.getId());
 
-        List<LotSlice> slices = lotLedgerService.allocateOutbound(product, sellerA, 3, DAY);
+        Map<Long, List<String>> notices = lotLedgerService.notices(product.getId(), List.of(out.getId()));
 
-        assertThat(slices).extracting(s -> s.source().getId(), LotSlice::quantity)
-                .containsExactly(tuple(older.getId(), 2), tuple(newer.getId(), 1));
+        assertThat(notices.get(out.getId())).containsExactly("B상사 재고 1개 사용(채무 ₩1,500)");
     }
 
-    /** D34 · D48 ① ③ · D124: own goods first, then the dearest of the others, then a row without a lot. */
+    /** FEATURE_2612_06 R2 · D41: the correction rows of a lot follow its new owner. */
     @Test
-    void allocateOutbound_borrowsDearestThenNoLot() {
-        StockMovement own = lot(sellerA, 1, "900", DAY.minusDays(2));
-        lot(sellerB, 1, "1500", DAY.minusDays(3));
-        StockMovement dear = lot(sellerB, 1, "2000", DAY.minusDays(1));
+    void moveOwner_movesCorrectionRowsToo() {
+        StockMovement lot = lot(sellerB, 5, "1500", DAY.minusDays(1));
+        StockMovement c = correction(lot, -2);
 
-        List<LotSlice> slices = lotLedgerService.allocateOutbound(product, sellerA, 3, DAY);
+        lotLedgerService.moveOwner(List.of(lot), List.of(), sellerA);
+        em.flush();
+        em.clear();
 
-        assertThat(slices).hasSize(3);
-        assertThat(slices.get(0).source().getId()).isEqualTo(own.getId());
-        assertThat(slices.get(1).source().getId()).isEqualTo(dear.getId());
-        assertThat(slices.get(1).seller().getId()).isEqualTo(sellerB.getId());
-        assertThat(slices.get(2).source().getId()).isNotNull();
-        assertThat(lotLedgerService.allocateOutbound(product, sellerA, 4, DAY).get(3).source()).isNull();
+        assertThat(em.find(StockMovement.class, c.getId()).getSeller().getId()).isEqualTo(sellerA.getId());
+        assertThat(em.find(StockMovement.class, lot.getId()).getSeller().getId()).isEqualTo(sellerA.getId());
     }
 
-    /** D33 · D49 · D137 · D136: a borrowed lot without a price takes the lender's dearest priced lot left, else 「미기입」. */
+    /** D149 · FEATURE_2612_06 R19: a new owner of a lot takes its pieces; the outbound row keeps the order seller. */
     @Test
-    void afterOutbound_writesDebtAndNotice() {
-        StockMovement priced = lot(sellerB, 1, "1500", DAY.minusDays(3));
-        StockMovement blank = lot(sellerB, 2, null, DAY.minusDays(2));
-        StockMovement out1 = out(blank, sellerB, 1);
-
-        Map<Long, List<String>> notices = lotLedgerService.afterOutbound(product.getId(), List.of(out1));
-
-        assertThat(notices.get(out1.getId())).containsExactly("B상사 재고 1개 사용(채무 ₩1,500)");
-        out(priced, sellerB, 1);
-        StockMovement out3 = out(blank, sellerB, 1);
-        Map<Long, List<String>> later = lotLedgerService.afterOutbound(product.getId(), List.of(out3));
-        assertThat(later.get(out3.getId())).containsExactly("B상사 재고 1개 사용(채무 미기입)");
-        assertThat(sellerDebtRepository.findAll()).extracting(SellerDebt::getAmount)
-                .containsExactlyInAnyOrder(new BigDecimal("1500.00"), new BigDecimal("1500.00"), null);
-    }
-
-    /** D130 · D131 · D132: an assigned share of an undecided lot belongs to its owner; the other owner's part is a debt. */
-    @Test
-    void resplit_splitsUndecidedLotOverShares() {
-        StockMovement undecided = undecidedLot(4, "1000");
-        StockMovement out1 = out(undecided, null, 3);
-        share(undecided, sellerA, 1, "1000");
-        share(undecided, sellerB, 2, "1200");
-
-        lotLedgerService.resplit(undecided);
-        lotLedgerService.rebuildDebts(product.getId());
-
-        assertThat(lotShareUsageRepository.findByOutMovementIdIn(List.of(out1.getId())))
-                .extracting(u -> u.getShareRecord() == null ? null : u.getShareRecord().getSeller().getSellerName(),
-                        u -> u.getQuantity())
-                .containsExactly(tuple("A상사", 1), tuple("B상사", 2));
-        assertThat(sellerDebtRepository.findAll()).singleElement().satisfies(d -> {
-            assertThat(d.getLender().getId()).isEqualTo(sellerB.getId());
-            assertThat(d.getQuantity()).isEqualTo(2);
-            assertThat(d.getAmount()).isEqualByComparingTo("2400");
-        });
-    }
-
-    /** D131 · D116 ①: the undecided part is compared by price with the other owners' shares — dearer goes first. */
-    @Test
-    void resplit_undecidedPartDearerThanOtherShareGoesFirst() {
-        StockMovement undecided = undecidedLot(4, "1000");
-        share(undecided, sellerB, 1, "800");
-        StockMovement out1 = out(undecided, null, 2);
-
-        lotLedgerService.resplit(undecided);
-        lotLedgerService.rebuildDebts(product.getId());
-
-        assertThat(lotShareUsageRepository.findByOutMovementIdIn(List.of(out1.getId())))
-                .extracting(u -> u.getShareRecord() == null ? null : u.getShareRecord().getSeller().getSellerName(),
-                        u -> u.getQuantity())
-                .containsExactly(tuple(null, 2));
-        assertThat(sellerDebtRepository.findAll()).isEmpty();
-    }
-
-    /** D50 · D116 ③ · D131: a disposal uses its seller's own lots only — never an undecided lot. */
-    @Test
-    void allocateOwn_skipsUndecidedLots() {
-        StockMovement undecided = undecidedLot(3, "1000");
-        share(undecided, sellerA, 3, "1000");
-
-        List<LotSlice> slices = lotLedgerService.allocateOwn(product, sellerA, 2);
-
-        assertThat(slices).singleElement().satisfies(s -> {
-            assertThat(s.source()).isNull();
-            assertThat(s.quantity()).isEqualTo(2);
-        });
-    }
-
-    /** D139 ② ③: a return goes back into the order seller's own lot; a borrowed piece becomes a new lot at the debt price. */
-    @Test
-    void allocateReturn_ownBackIntoLotBorrowedAsNewLot() {
-        StockMovement own = lot(sellerA, 1, "900", DAY.minusDays(2));
-        StockMovement borrowed = lot(sellerB, 1, "2000", DAY.minusDays(3));
-        OrderLine line = orderLine();
-        StockMovement outOwn = out(own, sellerA, 1, line);
-        StockMovement outBorrowed = out(borrowed, sellerB, 1, line);
-        lotLedgerService.afterOutbound(product.getId(), List.of(outOwn, outBorrowed));
-
-        List<LotSlice> slices = lotLedgerService.allocateReturn(line, product, sellerA, 2);
-
-        assertThat(slices).hasSize(2);
-        assertThat(slices.get(0).source()).isNull();                          // dearest lot first = B's 2,000
-        assertThat(slices.get(0).unitPrice()).isEqualByComparingTo("2000");
-        assertThat(slices.get(1).source().getId()).isEqualTo(own.getId());
-    }
-
-    /** D139 ① ⑦: a piece shipped without a lot comes after every lot piece — a partial return refills the lot first. */
-    @Test
-    void allocateReturn_noLotPieceComesLast() {
-        StockMovement own = lot(sellerA, 1, "900", DAY.minusDays(2));
-        OrderLine line = orderLine();
-        StockMovement fromLot = out(own, sellerA, 1, line);
-        StockMovement noLot = out(null, sellerA, 1, line);
-        lotLedgerService.afterOutbound(product.getId(), List.of(fromLot, noLot));
-
-        List<LotSlice> slices = lotLedgerService.allocateReturn(line, product, sellerA, 1);
-
-        assertThat(slices).singleElement().satisfies(s -> assertThat(s.source().getId()).isEqualTo(own.getId()));
-    }
-
-    /** D149: a new owner of a lot takes the rows that used it; the debt is rewritten. */
-    @Test
-    void moveOwner_movesUsersAndRewritesDebt() {
+    void moveOwner_changesLotSellerAndRebuilds() {
         StockMovement lot = lot(sellerB, 2, "1500", DAY.minusDays(1));
-        StockMovement used = out(lot, sellerB, 1);
-        lotLedgerService.rebuildDebts(product.getId());
+        StockMovement out = outOn(DAY, 1, orderLine());
+        lotLedgerService.rebuild(product.getId());
         assertThat(sellerDebtRepository.findAll()).hasSize(1);
 
         lotLedgerService.moveOwner(List.of(lot), List.of(), sellerA);
         em.flush();
         em.clear();
 
-        assertThat(em.find(StockMovement.class, used.getId()).getSeller().getId()).isEqualTo(sellerA.getId());
+        assertThat(em.find(StockMovement.class, lot.getId()).getSeller().getId()).isEqualTo(sellerA.getId());
+        assertThat(allocs(out)).singleElement()
+                .satisfies(a -> assertThat(a.getOwnerSeller().getId()).isEqualTo(sellerA.getId()));
         assertThat(sellerDebtRepository.findAll()).isEmpty();
-    }
-
-    /** D65: stock link off — one slice, no lot. */
-    @Test
-    void allocateOutbound_stockLinkOff_noLot() {
-        given(purchaseSettingService.isStockLinked()).willReturn(false);
-        lot(sellerA, 5, "900", DAY.minusDays(1));
-
-        assertThat(lotLedgerService.allocateOutbound(product, sellerA, 2, DAY)).singleElement()
-                .satisfies(s -> assertThat(s.source()).isNull());
+        assertThat(em.find(StockMovement.class, out.getId()).getSeller().getId()).isEqualTo(sellerA.getId());
     }
 
     // --- rebuild (FEATURE_2612_06) ---

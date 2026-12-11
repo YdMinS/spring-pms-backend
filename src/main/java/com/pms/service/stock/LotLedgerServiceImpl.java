@@ -1,6 +1,5 @@
 package com.pms.service.stock;
 
-import com.pms.domain.LotShareUsage;
 import com.pms.domain.OrderLine;
 import com.pms.domain.Product;
 import com.pms.domain.PurchaseRecord;
@@ -45,11 +44,12 @@ import java.util.Set;
  * {@link LotLedgerService} implementation (FEATURE_2610_19).
  *
  * <p>Every calculation reads one product's whole ledger in record order ({@code id}, D107) into a {@link Ledger} and
- * works in memory — a lot's remaining quantity is derived, never stored (2609_28 D14):
+ * works in memory — a lot's remaining quantity is derived, never stored (2609_28 D14). Pieces are written by
+ * {@link #rebuild} only (FEATURE_2612_06 D24).
  * <pre>
- *   lot remaining   = lot quantity + Σ quantity of the rows whose source is that lot   (outgoing −, returns +)
- *   share remaining = assigned quantity − Σ split pieces of that share                  (D130 · D131)
- *   undecided part  = lot quantity − Σ assigned quantity − Σ undecided split pieces
+ *   lot remaining   = combined quantity + Σ quantity of its pieces in stock_allocation   (outgoing −, returns +)
+ *   share remaining = assigned quantity + Σ quantity of that share's pieces
+ *   undecided part  = combined quantity − Σ assigned quantity + Σ quantity of the undecided pieces
  * </pre>
  */
 @Service
@@ -68,39 +68,7 @@ public class LotLedgerServiceImpl implements LotLedgerService {
     private final OrderLineExpander orderLineExpander;
     private final CostBasisResolver costBasisResolver;
 
-    // ------------------------------------------------------------------ allocation
-
-    @Override
-    public List<LotSlice> allocateOutbound(Product product, Seller orderSeller, int quantity, LocalDate movedOn) {
-        if (!purchaseSettingService.isStockLinked()) {
-            return List.of(new LotSlice(null, orderSeller, quantity, null));
-        }
-        Ledger ledger = load(product.getId());
-        List<Piece> own = new ArrayList<>();
-        List<Piece> others = new ArrayList<>();
-        for (Piece piece : ledger.pieces(null)) {
-            if (piece.available <= 0) continue;
-            if (sameSeller(piece.owner, orderSeller)) own.add(piece); else others.add(piece);
-        }
-        // D32 · D108: own goods oldest first.
-        own.sort(Comparator.comparing((Piece p) -> p.lot.getMovedOn())
-                .thenComparing(p -> p.lot.getId()).thenComparing(Piece::shareId));
-        if (!others.isEmpty()) {
-            Map<Long, BigDecimal> rank = salesRank(movedOn);
-            others.sort(othersOrder(ledger, null, rank));
-        }
-        List<Piece> order = new ArrayList<>(own);
-        order.addAll(others);
-        return take(order, quantity, orderSeller);
-    }
-
-    @Override
-    public List<LotSlice> allocateOwn(Product product, Seller seller, int quantity) {
-        if (!purchaseSettingService.isStockLinked()) {
-            return List.of(new LotSlice(null, seller, quantity, null));
-        }
-        return take(ownPieces(load(product.getId()), seller), quantity, seller);
-    }
+    // ------------------------------------------------------------------ remaining
 
     @Override
     public int ownLeft(Product product, Seller seller) {
@@ -111,118 +79,26 @@ public class LotLedgerServiceImpl implements LotLedgerService {
     public List<LotLeft> fillLots(Long productId) {
         Ledger ledger = load(productId);
         Map<Long, Integer> flow = new HashMap<>();
-        for (StockMovement row : ledger.rows) {
-            if (row.getSourceMovement() != null) {
-                flow.merge(row.getSourceMovement().getId(), row.getQuantity(), Integer::sum);
-            }
+        for (StockAllocation a : ledger.allocations) {
+            flow.merge(a.getLotMovement().getId(), a.getQuantity(), Integer::sum);
         }
         List<LotLeft> lots = new ArrayList<>();
         for (StockMovement lot : ledger.rows) {
-            int left = lot.isFillLot() ? lot.getQuantity() + flow.getOrDefault(lot.getId(), 0) : 0;
+            int left = lot.isFillLot() ? ledger.combined(lot) + flow.getOrDefault(lot.getId(), 0) : 0;
             if (left >= 1) lots.add(new LotLeft(lot, left));
         }
         lots.sort(Comparator.comparing((LotLeft l) -> l.lot().getMovedOn()).thenComparing(l -> l.lot().getId()));
         return lots;
     }
 
-    @Override
-    public List<LotSlice> allocateReturn(OrderLine line, Product product, Seller orderSeller, int quantity) {
-        if (!purchaseSettingService.isStockLinked()) {
-            return List.of(new LotSlice(null, orderSeller, quantity, null));
-        }
-        Ledger ledger = load(product.getId());
-        List<StockMovement> outs = ledger.rows.stream()
-                .filter(m -> m.getMovementType() == StockMovementType.STOCK_OUT && m.getOrderLine() != null
-                        && m.getOrderLine().getId().equals(line.getId()))
-                .toList();
-        Map<String, BigDecimal> debtUnit = new HashMap<>();
-        if (!outs.isEmpty()) {
-            for (SellerDebt debt : sellerDebtRepository.findByOutMovementIdIn(outs.stream().map(StockMovement::getId).toList())) {
-                debtUnit.put(debtKey(debt.getOutMovement().getId(), debt.getShareRecord()), debt.getUnitPrice());
-            }
-        }
-        List<ReturnPiece> pieces = new ArrayList<>();
-        for (StockMovement out : outs) {
-            int shipped = -out.getQuantity();
-            StockMovement lot = out.getSourceMovement() == null ? null : ledger.byId.get(out.getSourceMovement().getId());
-            if (lot == null) {
-                // D139 ④: no lot was used — a new lot at the registered price.
-                pieces.add(new ReturnPiece(null, out, null, product.getPrice(), shipped, 0));
-            } else if (!isUndecided(lot)) {
-                if (sameSeller(lot.getSeller(), orderSeller)) {
-                    // D139 ②: back into the order seller's own lot.
-                    pieces.add(new ReturnPiece(lot, out, lot, null, shipped, 0));
-                } else {
-                    // D139 ③ · D106: borrowed goods become a new lot of the order seller at the debt's unit price.
-                    pieces.add(new ReturnPiece(lot, out, null, debtUnit.get(debtKey(out.getId(), null)), shipped, 0));
-                }
-            } else {
-                // D142 ⑤ ⑥: an undecided lot — every share becomes a new lot of the order seller.
-                List<LotShareUsage> usages = new ArrayList<>(ledger.usagesOfOut(out.getId()));
-                usages.sort(Comparator.comparing((LotShareUsage u) -> returnUnit(u.getShareRecord(), out, orderSeller,
-                                        product.getPrice(), debtUnit),
-                                Comparator.nullsLast(Comparator.reverseOrder()))
-                        .thenComparing(u -> shareOrder(u.getShareRecord(), orderSeller)));
-                int index = 0;
-                for (LotShareUsage usage : usages) {
-                    pieces.add(new ReturnPiece(lot, out, null, returnUnit(usage.getShareRecord(), out, orderSeller,
-                            product.getPrice(), debtUnit), usage.getQuantity(), index++));
-                }
-            }
-        }
-        // D139 ① ⑦: dearest lot first (an empty price counts as the cheapest), then D108 order; a piece without a lot
-        // comes after every lot piece, in record order.
-        pieces.sort(Comparator.comparing((ReturnPiece p) -> p.lot == null ? null : p.lot.getUnitPrice(),
-                        Comparator.nullsLast(Comparator.reverseOrder()))
-                .thenComparing(p -> p.lot == null ? LocalDate.MAX : p.lot.getMovedOn())
-                .thenComparing(p -> p.lot == null ? Long.MAX_VALUE : p.lot.getId())
-                .thenComparing(p -> p.out.getId())
-                .thenComparingInt(p -> p.index));
-
-        // D139 ①: the earlier returns of this order line already took the first pieces.
-        int skip = ledger.rows.stream()
-                .filter(m -> m.getMovementType() == StockMovementType.RETURN_IN && m.getOrderClaim() != null
-                        && m.getOrderClaim().getOrderLine() != null
-                        && m.getOrderClaim().getOrderLine().getId().equals(line.getId()))
-                .mapToInt(StockMovement::getQuantity).sum();
-        List<LotSlice> slices = new ArrayList<>();
-        int left = quantity;
-        for (ReturnPiece piece : pieces) {
-            int usable = piece.quantity;
-            if (skip > 0) {
-                int skipped = Math.min(skip, usable);
-                skip -= skipped;
-                usable -= skipped;
-            }
-            if (usable <= 0 || left == 0) continue;
-            int qty = Math.min(usable, left);
-            slices.add(new LotSlice(piece.target, orderSeller, qty, piece.target == null ? piece.unitPrice : null));
-            left -= qty;
-        }
-        if (left > 0) {
-            slices.add(new LotSlice(null, orderSeller, left, product.getPrice()));
-        }
-        return slices;
-    }
-
     // ------------------------------------------------------------------ after writes
 
     @Override
-    @Transactional
-    public Map<Long, List<String>> afterOutbound(Long productId, List<StockMovement> savedRows) {
-        Set<Long> undecidedLots = new LinkedHashSet<>();
-        for (StockMovement row : savedRows) {
-            if (row.getSourceMovement() != null && row.getSeller() == null) {
-                undecidedLots.add(row.getSourceMovement().getId());
-            }
-        }
-        for (Long lotId : undecidedLots) {
-            resplit(stockMovementRepository.findById(lotId).orElseThrow());
-        }
-        rebuildDebts(productId);
+    public Map<Long, List<String>> notices(Long productId, Collection<Long> outRowIds) {
         Map<Long, List<String>> notices = new LinkedHashMap<>();
-        List<Long> ids = savedRows.stream().map(StockMovement::getId).toList();
-        for (SellerDebt debt : sellerDebtRepository.findByOutMovementIdInOrderByIdAsc(ids)) {
+        if (outRowIds.isEmpty()) return notices;
+        for (SellerDebt debt : sellerDebtRepository.findByOutMovementIdInOrderByIdAsc(outRowIds)) {
+            if (!Objects.equals(debt.getProduct().getId(), productId)) continue;
             notices.computeIfAbsent(debt.getOutMovement().getId(), k -> new ArrayList<>()).add(notice(debt));
         }
         return notices;
@@ -230,116 +106,36 @@ public class LotLedgerServiceImpl implements LotLedgerService {
 
     @Override
     @Transactional
-    public void resplit(StockMovement undecidedLot) {
-        Long lotId = undecidedLot.getId();
-        lotShareUsageRepository.deleteByInMovementId(lotId);
-        Ledger ledger = load(undecidedLot.getProduct().getId());
-        StockMovement lot = ledger.byId.get(lotId);
-        List<PurchaseRecord> shares = ledger.sharesByLot.getOrDefault(lotId, List.of());
-        Map<Long, Integer> left = new HashMap<>();
-        for (PurchaseRecord share : shares) left.put(share.getId(), share.getQuantity());
-        int undecidedLeft = lot.getQuantity() - shares.stream().mapToInt(PurchaseRecord::getQuantity).sum();
-
-        List<LotShareUsage> written = new ArrayList<>();
-        for (StockMovement out : ledger.rows) {
-            if (out.getMovementType() != StockMovementType.STOCK_OUT || out.getSourceMovement() == null
-                    || !out.getSourceMovement().getId().equals(lotId)) continue;
-            Seller orderSeller = orderSeller(out);
-            int need = -out.getQuantity();
-            // D131: the order seller's shares first, then the other owners' shares and the undecided part together,
-            // dearest first (the undecided part at the lot's unit price), a decided share before the undecided part
-            // at the same price (D116 ①), then seller rank.
-            List<PurchaseRecord> mine = shares.stream().filter(s -> sameSeller(s.getSeller(), orderSeller)).toList();
-            List<PurchaseRecord> theirs = new ArrayList<>(shares.stream()
-                    .filter(s -> !sameSeller(s.getSeller(), orderSeller)).toList());
-            Map<Long, BigDecimal> rank = theirs.isEmpty() ? Map.of() : salesRank(out.getMovedOn());
-            theirs.add(null);   // null = the undecided part
-            theirs.sort(Comparator.comparing((PurchaseRecord s) -> s == null ? lot.getUnitPrice()
-                                    : s.getUnitPrice() != null ? s.getUnitPrice()
-                                    : maxPricedBefore(ledger, s.getSeller(), cutoff(out, lot)),
-                            Comparator.nullsLast(Comparator.reverseOrder()))
-                    .thenComparing(s -> s == null ? 1 : 0)
-                    .thenComparing(s -> rankOf(rank, s == null ? null : s.getSeller()))
-                    .thenComparing(s -> s == null ? Long.MAX_VALUE : s.getId()));
-            List<PurchaseRecord> ordered = new ArrayList<>(mine);
-            ordered.addAll(theirs);
-            int undecidedTaken = 0;
-            for (PurchaseRecord share : ordered) {
-                if (need == 0) break;
-                if (share == null) {
-                    undecidedTaken = Math.min(need, Math.max(undecidedLeft, 0));
-                    need -= undecidedTaken;
-                    continue;
-                }
-                int qty = Math.min(need, left.get(share.getId()));
-                if (qty <= 0) continue;
-                left.merge(share.getId(), -qty, Integer::sum);
-                need -= qty;
-                written.add(ledger.addUsage(lot, out, share, qty));
-            }
-            // The undecided part also takes what is left when every share ran out (never leave pieces uncounted).
-            undecidedTaken += need;
-            if (undecidedTaken > 0) {
-                undecidedLeft -= undecidedTaken;
-                written.add(ledger.addUsage(lot, out, null, undecidedTaken));
-            }
-        }
-        lotShareUsageRepository.saveAll(written);
-    }
-
-    @Override
-    @Transactional
-    public void rebuildDebts(Long productId) {
-        sellerDebtRepository.deleteByProductId(productId);
-        Ledger ledger = load(productId);
-        List<SellerDebt> debts = new ArrayList<>();
-        for (StockMovement out : ledger.rows) {
-            if (out.getMovementType() != StockMovementType.STOCK_OUT || out.getSourceMovement() == null
-                    || out.getOrderLine() == null) continue;
-            Seller borrower = orderSeller(out);
-            StockMovement lot = ledger.byId.get(out.getSourceMovement().getId());
-            if (!isUndecided(lot)) {
-                if (lot.getSeller() != null && !sameSeller(lot.getSeller(), borrower)) {
-                    BigDecimal unit = lot.getUnitPrice() != null ? lot.getUnitPrice()
-                            : maxPricedBefore(ledger, lot.getSeller(), cutoff(out, lot));
-                    debts.add(debt(out, lot, null, borrower, lot.getSeller(), -out.getQuantity(), unit));
-                }
-                continue;
-            }
-            for (LotShareUsage usage : ledger.usagesOfOut(out.getId())) {
-                PurchaseRecord share = usage.getShareRecord();
-                if (share == null || sameSeller(share.getSeller(), borrower)) continue;
-                BigDecimal unit = share.getUnitPrice() != null ? share.getUnitPrice()
-                        : maxPricedBefore(ledger, share.getSeller(), cutoff(out, lot));
-                debts.add(debt(out, lot, share, borrower, share.getSeller(), usage.getQuantity(), unit));
-            }
-        }
-        sellerDebtRepository.saveAll(debts);
-    }
-
-    @Override
-    @Transactional
     public void moveOwner(Collection<StockMovement> lots, Collection<PurchaseRecord> shares, Seller newOwner) {
         Set<Long> productIds = new LinkedHashSet<>();
+        List<PurchaseRecord> records = new ArrayList<>();
+        Set<Long> recordIds = new LinkedHashSet<>();
+        for (PurchaseRecord share : shares) {
+            if (recordIds.add(share.getId())) records.add(share.toBuilder().seller(newOwner).build());
+            productIds.add(share.getProduct().getId());
+        }
         if (!lots.isEmpty()) {
-            List<StockMovement> users = stockMovementRepository
-                    .findBySourceMovementIdIn(lots.stream().map(StockMovement::getId).toList());
+            Set<Long> lotIds = new LinkedHashSet<>();
+            lots.forEach(l -> lotIds.add(l.getId()));
             List<StockMovement> moved = new ArrayList<>();
             for (StockMovement row : lots) moved.add(row.toBuilder().seller(newOwner).build());
-            for (StockMovement row : users) moved.add(row.toBuilder().seller(newOwner).build());
+            // R2 · D41: the correction rows of those lots and their purchase records follow the lot.
+            for (StockMovement correction : stockMovementRepository.findByCorrectedMovementIdInOrderByIdAsc(lotIds)) {
+                if (lotIds.contains(correction.getId())) continue;
+                moved.add(correction.toBuilder().seller(newOwner).build());
+                PurchaseRecord record = correction.getPurchaseRecord();
+                if (record != null && recordIds.add(record.getId())) {
+                    records.add(record.toBuilder().seller(newOwner).build());
+                }
+            }
             stockMovementRepository.saveAll(moved);
             lots.forEach(l -> productIds.add(l.getProduct().getId()));
         }
-        Set<Long> undecidedLots = new LinkedHashSet<>();
-        for (PurchaseRecord share : shares) {
-            undecidedLots.add(share.getSourceMovement().getId());
-            productIds.add(share.getProduct().getId());
+        if (!records.isEmpty()) purchaseRecordRepository.saveAll(records);
+        // R19: the rows that used those lots keep their (order) seller — the rebuild rewrites the pieces.
+        for (Long id : productIds) {
+            rebuild(id);
         }
-        stockMovementRepository.flush();
-        for (Long lotId : undecidedLots) {
-            resplit(stockMovementRepository.findById(lotId).orElseThrow());
-        }
-        productIds.forEach(this::rebuildDebts);
     }
 
     // ------------------------------------------------------------------ rebuild (FEATURE_2612_06)
@@ -743,38 +539,33 @@ public class LotLedgerServiceImpl implements LotLedgerService {
     @Override
     public Map<Long, OutgoingPrice> outgoingPrices(Long productId, Collection<Long> outRowIds) {
         Ledger ledger = load(productId);
+        Map<Long, List<StockAllocation>> piecesOfRow = new HashMap<>();
+        for (StockAllocation a : ledger.allocations) {
+            piecesOfRow.computeIfAbsent(a.getMovement().getId(), k -> new ArrayList<>()).add(a);
+        }
         Map<Long, OutgoingPrice> prices = new HashMap<>();
         for (Long rowId : outRowIds) {
             StockMovement out = ledger.byId.get(rowId);
-            if (out == null || out.getSourceMovement() == null) {
+            List<StockAllocation> rowPieces = piecesOfRow.getOrDefault(rowId, List.of());
+            // R12: a row without pieces, or with an empty part left, has no known amount.
+            if (out == null || rowPieces.isEmpty()
+                    || StockCorrections.emptyQuantity(out, ledger.correctionsOf(out), rowPieces) >= 1) {
                 prices.put(rowId, OutgoingPrice.UNKNOWN);
                 continue;
             }
-            StockMovement lot = ledger.byId.get(out.getSourceMovement().getId());
             List<StockDailyRowView.UnitCount> parts = new ArrayList<>();
             boolean fromBase = false;
             boolean unknown = false;
-            if (!isUndecided(lot)) {
-                BigDecimal unit = lot.getUnitPrice() != null ? lot.getUnitPrice()
-                        : (lot.getSeller() == null ? null : maxPricedBefore(ledger, lot.getSeller(), cutoff(out, lot)));
-                if (unit == null) unknown = true;
-                else parts.add(new StockDailyRowView.UnitCount(unit, Math.abs(out.getQuantity())));
-                fromBase = lot.getUnitPrice() != null && lot.isPriceFromBase();
-            } else {
-                for (LotShareUsage usage : ledger.usagesOfOut(rowId)) {
-                    PurchaseRecord share = usage.getShareRecord();
-                    BigDecimal unit = share == null ? lot.getUnitPrice()
-                            : (share.getUnitPrice() != null ? share.getUnitPrice()
-                            : maxPricedBefore(ledger, share.getSeller(), cutoff(out, lot)));
-                    if (unit == null) {
-                        unknown = true;
-                        break;
-                    }
-                    parts.add(new StockDailyRowView.UnitCount(unit, usage.getQuantity()));
-                    // FEATURE_2611_17 D22: the piece's own price came from the registered price.
-                    fromBase |= share == null ? lot.isPriceFromBase()
-                            : share.getUnitPrice() != null && share.isPriceFromBase();
+            for (StockAllocation a : rowPieces) {
+                BigDecimal unit = a.debtUnitPrice();
+                if (unit == null) {
+                    unknown = true;
+                    break;
                 }
+                parts.add(new StockDailyRowView.UnitCount(unit, Math.abs(a.getQuantity())));
+                // FEATURE_2611_17 D22: the piece's lot (or share) price came from the registered price.
+                fromBase |= a.getShareRecord() != null ? a.getShareRecord().isPriceFromBase()
+                        : a.getLotMovement().isPriceFromBase();
             }
             prices.put(rowId, unknown ? OutgoingPrice.UNKNOWN : new OutgoingPrice(
                     StockDailyRowView.UnitCount.merge(parts), fromBase, StockDailyRowView.UnitCount.amountOf(parts)));
@@ -832,41 +623,9 @@ public class LotLedgerServiceImpl implements LotLedgerService {
     }
 
     /**
-     * FEATURE_2611_22 D33: the moment D136 ③ looks just before for an outgoing row = the later of the row and its lot —
-     * a row filled later from a newer lot looks just before that lot; every other row looks just before itself.
+     * D34 · D116 ① ⑦ · D136 ③: dearest first, decided before undecided, seller rank, then D108 order — over the given
+     * pieces (FEATURE_2612_06 — a rebuild passes the pieces of that moment).
      */
-    private static Long cutoff(StockMovement out, StockMovement lot) {
-        return Math.max(out.getId(), lot.getId());
-    }
-
-    private List<LotSlice> take(List<Piece> order, int quantity, Seller fallbackSeller) {
-        Map<Long, Integer> byLot = new LinkedHashMap<>();
-        Map<Long, StockMovement> lots = new HashMap<>();
-        int left = quantity;
-        for (Piece piece : order) {
-            if (left == 0) break;
-            int qty = Math.min(left, piece.available);
-            if (qty <= 0) continue;
-            byLot.merge(piece.lot.getId(), qty, Integer::sum);
-            lots.put(piece.lot.getId(), piece.lot);
-            left -= qty;
-        }
-        List<LotSlice> slices = new ArrayList<>();
-        // D48 ④: one row per lot. D124: the row seller is the lot owner (null for an undecided lot).
-        byLot.forEach((id, qty) -> slices.add(new LotSlice(lots.get(id), lots.get(id).getSeller(), qty, null)));
-        if (left > 0) {
-            // D48 ③: no lot left anywhere — a row without a lot under the order (or row) seller.
-            slices.add(new LotSlice(null, fallbackSeller, left, null));
-        }
-        return slices;
-    }
-
-    /** D34 · D116 ① ⑦ · D136 ③: dearest first, decided before undecided, seller rank, then D108 order. */
-    private Comparator<Piece> othersOrder(Ledger ledger, Long cutoff, Map<Long, BigDecimal> rank) {
-        return othersOrder(ledger.pieces(cutoff), rank);
-    }
-
-    /** The same order over the given pieces (FEATURE_2612_06 — a rebuild passes the pieces of that moment). */
     private Comparator<Piece> othersOrder(List<Piece> pieces, Map<Long, BigDecimal> rank) {
         return Comparator.comparing((Piece p) -> effectivePrice(pieces, p),
                         Comparator.nullsLast(Comparator.reverseOrder()))
@@ -884,14 +643,6 @@ public class LotLedgerServiceImpl implements LotLedgerService {
     private BigDecimal effectivePrice(List<Piece> pieces, Piece piece) {
         if (piece.unitPrice != null) return piece.unitPrice;
         return piece.owner == null ? null : maxPricedBefore(pieces, piece.owner);
-    }
-
-    /**
-     * D136 ①: the dearest priced lot (or share) of {@code owner} that still had at least one piece left just before
-     * the row {@code cutoff} (null = now).
-     */
-    private BigDecimal maxPricedBefore(Ledger ledger, Seller owner, Long cutoff) {
-        return maxPricedBefore(ledger.pieces(cutoff), owner);
     }
 
     /** D136 ①: the dearest priced piece of {@code owner} among {@code pieces} with at least one piece left. */
@@ -982,20 +733,17 @@ public class LotLedgerServiceImpl implements LotLedgerService {
     private Ledger load(Long productId) {
         List<StockMovement> rows = stockMovementRepository.findByProductIdOrderByIdAsc(productId);
         List<PurchaseRecord> shares = purchaseRecordRepository.findSharesOfProduct(productId);
-        List<Long> undecided = rows.stream().filter(m -> isLot(m) && isUndecided(m)).map(StockMovement::getId).toList();
-        List<LotShareUsage> usages = undecided.isEmpty() ? new ArrayList<>()
-                : new ArrayList<>(lotShareUsageRepository.findByInMovementIdIn(undecided));
-        return new Ledger(rows, shares, usages);
+        List<StockAllocation> allocations = stockAllocationRepository.findByProductIdOrderByIdAsc(productId);
+        return new Ledger(rows, shares, allocations);
     }
 
     /**
-     * A lot = an incoming row that is not itself a return into another lot (D50 · D139), and not a correction row
-     * (FEATURE_2612_06 R4).
+     * A lot = a stock-in or adjust + that is not a return into another lot (D50 · D139), and not a correction row
+     * (FEATURE_2612_06 R4). A return row's own pieces live in {@code stock_allocation} (FEATURE_2612_06 D37).
      */
     static boolean isLot(StockMovement m) {
         return m.getQuantity() > 0 && m.getSourceMovement() == null
                 && (m.getMovementType() == StockMovementType.STOCK_IN
-                || m.getMovementType() == StockMovementType.RETURN_IN
                 || m.getMovementType() == StockMovementType.ADJUST)
                 && m.getCorrectedMovement() == null;
     }
@@ -1011,14 +759,15 @@ public class LotLedgerServiceImpl implements LotLedgerService {
                                int quantity, int index) {
     }
 
-    /** One product's ledger in record order. */
+    /** One product's ledger in record order, with its correction rows and its pieces ({@code stock_allocation}). */
     private static final class Ledger {
         final List<StockMovement> rows;
         final Map<Long, StockMovement> byId = new HashMap<>();
         final Map<Long, List<PurchaseRecord>> sharesByLot = new HashMap<>();
-        final List<LotShareUsage> usages;
+        final Map<Long, List<StockMovement>> correctionsOf;
+        final List<StockAllocation> allocations;
 
-        Ledger(List<StockMovement> rows, List<PurchaseRecord> shares, List<LotShareUsage> usages) {
+        Ledger(List<StockMovement> rows, List<PurchaseRecord> shares, List<StockAllocation> allocations) {
             this.rows = rows;
             rows.forEach(r -> byId.put(r.getId(), r));
             for (PurchaseRecord share : shares) {
@@ -1026,53 +775,67 @@ public class LotLedgerServiceImpl implements LotLedgerService {
                     sharesByLot.computeIfAbsent(share.getSourceMovement().getId(), k -> new ArrayList<>()).add(share);
                 }
             }
-            this.usages = usages;
+            this.correctionsOf = StockCorrections.byCorrectedRow(rows.stream().filter(StockMovement::isCorrection).toList());
+            this.allocations = allocations;
         }
 
-        LotShareUsage addUsage(StockMovement lot, StockMovement out, PurchaseRecord share, int qty) {
-            LotShareUsage usage = LotShareUsage.builder()
-                    .inMovement(lot).outMovement(out).shareRecord(share).quantity(qty).build();
-            usages.add(usage);
-            return usage;
+        List<StockMovement> correctionsOf(StockMovement row) {
+            return correctionsOf.getOrDefault(row.getId(), List.of());
         }
 
-        List<LotShareUsage> usagesOfOut(Long outId) {
-            return usages.stream().filter(u -> u.getOutMovement().getId().equals(outId)).toList();
+        /** The row's quantity with its corrections (R3). */
+        int combined(StockMovement row) {
+            return StockCorrections.effectiveQuantity(row, correctionsOf(row));
         }
 
-        /** Every piece with what was left just before row {@code cutoff} (null = now). */
+        /**
+         * Every piece with what was left just before row {@code cutoff} (null = now): its own count + Σ quantity of the
+         * pieces of the same lot, share and owner, sign as stored (FEATURE_2612_06 §3-1).
+         */
         List<Piece> pieces(Long cutoff) {
-            Map<Long, Integer> flow = new HashMap<>();
-            for (StockMovement row : rows) {
-                if (row.getSourceMovement() == null) continue;
-                if (cutoff != null && row.getId() >= cutoff) continue;
-                flow.merge(row.getSourceMovement().getId(), row.getQuantity(), Integer::sum);
-            }
-            Map<String, Integer> used = new HashMap<>();
-            for (LotShareUsage usage : usages) {
-                if (cutoff != null && usage.getOutMovement().getId() >= cutoff) continue;
-                String key = usage.getInMovement().getId() + ":"
-                        + (usage.getShareRecord() == null ? "-" : usage.getShareRecord().getId());
-                used.merge(key, usage.getQuantity(), Integer::sum);
+            Map<String, Integer> flow = new HashMap<>();
+            for (StockAllocation a : allocations) {
+                if (cutoff != null && a.getMovement().getId() >= cutoff) continue;
+                flow.merge(pieceKey(a.getLotMovement().getId(), a.getShareRecord(), a.getOwnerSeller()),
+                        a.getQuantity(), Integer::sum);
             }
             List<Piece> pieces = new ArrayList<>();
             for (StockMovement lot : rows) {
-                if (!isLot(lot) || (cutoff != null && lot.getId() >= cutoff)) continue;
+                if (cutoff != null && lot.getId() >= cutoff) continue;
+                if (lot.getMovementType() == StockMovementType.RETURN_IN) {
+                    // D37: the positive pieces a return row put into itself are its own lot pieces.
+                    Map<String, Piece> own = new LinkedHashMap<>();
+                    for (StockAllocation a : allocations) {
+                        if (a.getQuantity() <= 0 || !a.getMovement().getId().equals(lot.getId())
+                                || !a.getLotMovement().getId().equals(lot.getId())) continue;
+                        String key = pieceKey(lot.getId(), a.getShareRecord(), a.getOwnerSeller());
+                        own.putIfAbsent(key, new Piece(lot, a.getShareRecord(), a.getOwnerSeller(), a.getUnitPrice(),
+                                flow.getOrDefault(key, 0)));
+                    }
+                    pieces.addAll(own.values());
+                    continue;
+                }
+                if (!isLot(lot)) continue;
+                int combined = combined(lot);
                 if (!isUndecided(lot)) {
                     pieces.add(new Piece(lot, null, lot.getSeller(), lot.getUnitPrice(),
-                            lot.getQuantity() + flow.getOrDefault(lot.getId(), 0)));
+                            combined + flow.getOrDefault(pieceKey(lot.getId(), null, lot.getSeller()), 0)));
                     continue;
                 }
                 int assigned = 0;
                 for (PurchaseRecord share : sharesByLot.getOrDefault(lot.getId(), List.of())) {
                     assigned += share.getQuantity();
-                    pieces.add(new Piece(lot, share, share.getSeller(), share.getUnitPrice(),
-                            share.getQuantity() - used.getOrDefault(lot.getId() + ":" + share.getId(), 0)));
+                    pieces.add(new Piece(lot, share, share.getSeller(), share.getUnitPrice(), share.getQuantity()
+                            + flow.getOrDefault(pieceKey(lot.getId(), share, share.getSeller()), 0)));
                 }
                 pieces.add(new Piece(lot, null, null, lot.getUnitPrice(),
-                        lot.getQuantity() - assigned - used.getOrDefault(lot.getId() + ":-", 0)));
+                        combined - assigned + flow.getOrDefault(pieceKey(lot.getId(), null, null), 0)));
             }
             return pieces;
+        }
+
+        private static String pieceKey(Long lotId, PurchaseRecord share, Seller owner) {
+            return lotId + ":" + (share == null ? "-" : share.getId()) + ":" + (owner == null ? "-" : owner.getId());
         }
     }
 }

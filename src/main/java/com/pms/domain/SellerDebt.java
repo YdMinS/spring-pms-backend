@@ -10,8 +10,8 @@ import java.time.LocalDate;
 /**
  * One borrowed share of an outbound row — 「출고 차용」 (FEATURE_2610_19 D33 · D34 · D51).
  *
- * <p>🔴 A calculation result, never typed by a person (D111): {@code LotLedgerService.rebuildDebts} deletes and
- * rewrites every row of a product whenever an owner or a unit price behind it changes (D132 · D141 ④). Cash
+ * <p>🔴 A calculation result, never typed by a person (D111): {@code LotLedgerService.rebuild} deletes and rewrites
+ * every row of a product whenever its ledger changes (FEATURE_2612_06 D24 · D25). Cash
  * settlements live in {@link SellerSettlement} and are never touched by that rewrite.
  *
  * <p>{@code unitPrice} / {@code amount} null = 「미기입」 (D137): the lot had no price and the lender had no priced lot
