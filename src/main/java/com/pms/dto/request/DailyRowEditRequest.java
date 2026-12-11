@@ -1,6 +1,8 @@
 package com.pms.dto.request;
 
 import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.Size;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -22,6 +24,8 @@ import java.time.LocalDate;
  *                           「카드로 알 수 없음」
  * @param newMovedOn         the row's new day, saved last (FEATURE_2611_21 D9); null or the row's day = the day stays ·
  *                           a share takes none (D13)
+ * @param correctedQuantity  the right count of the row (FEATURE_2612_06 D3 · D9 · §3-3); null = no correction
+ * @param correctionNote     the note of that correction; blank = none
  */
 public record DailyRowEditRequest(
         Long movementId,
@@ -32,5 +36,7 @@ public record DailyRowEditRequest(
         Boolean reflectToBasePrice,
         Long receiptId,
         Long cardId,
-        LocalDate newMovedOn
+        LocalDate newMovedOn,
+        @Min(value = 0, message = "맞는 개수는 0 이상이어야 합니다.") Integer correctedQuantity,
+        @Size(max = 500) String correctionNote
 ) {}

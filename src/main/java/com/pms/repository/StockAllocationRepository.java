@@ -25,6 +25,13 @@ public interface StockAllocationRepository extends JpaRepository<StockAllocation
     @EntityGraph(attributePaths = {"movement", "lotMovement", "lotMovement.seller", "shareRecord", "ownerSeller"})
     List<StockAllocation> findByMovementIdInOrderByIdAsc(Collection<Long> movementIds);
 
+    /**
+     * The pieces taken from or returned into these lots, record order, with the row they belong to — 「이 입고에서 나간 것」
+     * (FEATURE_2612_06 D44 · R21).
+     */
+    @EntityGraph(attributePaths = {"movement", "movement.seller", "movement.orderLine", "movement.orderLine.order"})
+    List<StockAllocation> findByLotMovementIdInOrderByIdAsc(Collection<Long> lotMovementIds);
+
     /** A rebuild deletes the product's pieces first. Bulk delete; no automatic clear. */
     @Modifying(flushAutomatically = true)
     @Query("delete from StockAllocation a where a.product.id = :productId")

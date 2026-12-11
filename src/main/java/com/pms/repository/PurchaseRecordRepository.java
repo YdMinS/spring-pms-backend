@@ -179,14 +179,22 @@ public interface PurchaseRecordRepository extends JpaRepository<PurchaseRecord, 
             """)
     List<PurchaseRecord> findBasePriceMovers(@Param("productId") Long productId);
 
-    /** FEATURE_2611_17 D22: the product's purchases (quantity &gt; 0) without a unit price, record order. */
+    /**
+     * FEATURE_2611_17 D22: the product's purchases (quantity &gt; 0) without a unit price, record order — not the
+     * correction records (FEATURE_2612_06 R4).
+     */
     @Query("select r from PurchaseRecord r where r.product.id = :productId and r.quantity > 0 and r.unitPrice is null"
+            + " and not exists (select c.id from StockMovement c where c.purchaseRecord.id = r.id and c.correctedMovement is not null)"
             + " order by r.id")
     List<PurchaseRecord> findUnpricedPurchases(@Param("productId") Long productId);
 
-    /** FEATURE_2611_17 D22 (start-up fill): products with a registered price that still have an unpriced purchase. */
+    /**
+     * FEATURE_2611_17 D22 (start-up fill): products with a registered price that still have an unpriced purchase — not
+     * a correction record (FEATURE_2612_06 R4).
+     */
     @Query("select distinct r.product.id from PurchaseRecord r"
-            + " where r.quantity > 0 and r.unitPrice is null and r.product.price is not null")
+            + " where r.quantity > 0 and r.unitPrice is null and r.product.price is not null"
+            + " and not exists (select c.id from StockMovement c where c.purchaseRecord.id = r.id and c.correctedMovement is not null)")
     List<Long> findPricedProductIdsWithUnpricedPurchases();
 
     /**
@@ -199,9 +207,11 @@ public interface PurchaseRecordRepository extends JpaRepository<PurchaseRecord, 
 
     /**
      * FEATURE_2611_21 D13: the assignment minus rows of one product and purchase day — no seller, quantity below 0, no
-     * source row ({@link PurchaseRecord#assignmentMinus}) — record order.
+     * source row ({@link PurchaseRecord#assignmentMinus}), not a correction record (FEATURE_2612_06 R4) — record order.
      */
     @Query("select r from PurchaseRecord r where r.product.id = :productId and r.purchasedOn = :day"
-            + " and r.seller is null and r.quantity < 0 and r.sourceMovement is null order by r.id")
+            + " and r.seller is null and r.quantity < 0 and r.sourceMovement is null"
+            + " and not exists (select c.id from StockMovement c where c.purchaseRecord.id = r.id and c.correctedMovement is not null)"
+            + " order by r.id")
     List<PurchaseRecord> findAssignmentMinuses(@Param("productId") Long productId, @Param("day") LocalDate day);
 }

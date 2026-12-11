@@ -112,7 +112,8 @@ public interface PurchaseReceiptService {
     /**
      * The row popup of 「일별 입출고 내역」 (FEATURE_2611_17 D5 · D10 · D17 ~ D23 · D26): one decided incoming row or one
      * share, saved in one transaction — nothing changes when a part is refused. Order: the seller ({@link #changeSeller}
-     * rules) → the price and photo of a purchase ({@link #retypePrices} rules, one line) or the price of an opening-stock
+     * rules) → the correction ({@code StockCorrectionService.correct}, FEATURE_2612_06 D3 · D9 — a count-only correction
+     * of a priced row keeps its amount) → the price and photo of a purchase ({@link #retypePrices} rules, one line) or the price of an opening-stock
      * or 「기타」 intake row (D17 · FEATURE_2611_22 D38: the row's unit price; an empty registered price takes it) → the
      * picked receipt (the purchase becomes one more line of it, D23 · D26) → the row's new day
      * ({@link com.pms.service.stock.StockDateEditService#moveRow} rules, FEATURE_2611_21 D9). receiptId = the receipt
