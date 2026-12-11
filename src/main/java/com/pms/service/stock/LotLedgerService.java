@@ -118,4 +118,11 @@ public interface LotLedgerService {
      * the debts of every touched product are rewritten (D132).
      */
     void moveOwner(Collection<StockMovement> lots, Collection<PurchaseRecord> shares, Seller newOwner);
+
+    /**
+     * Rewrites every outgoing and return row's pieces ({@code stock_allocation}), the undecided shares used, the debts
+     * and the order costs of one product (FEATURE_2612_06 D24 · D31), in day then record order. Nothing when the stock
+     * link is off (D32).
+     */
+    void rebuild(Long productId);
 }
