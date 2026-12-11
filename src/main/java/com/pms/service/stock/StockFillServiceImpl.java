@@ -96,6 +96,9 @@ public class StockFillServiceImpl implements StockFillService {
     @Override
     public List<FillLotView> lots(Long movementId) {
         StockMovement row = fillableRow(movementId, linkedAtOrThrow());
+        if (emptyQuantities(List.of(row)).get(row.getId()) < 1) {
+            throw new IllegalArgumentException("채울 수 없는 줄입니다.");
+        }
         return lotLedgerService.fillLots(row.getProduct().getId()).stream()
                 .map(l -> new FillLotView(l.lot().getId(), l.lot().getMovedOn(), sellerName(l.lot()), l.left()))
                 .toList();
