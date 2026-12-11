@@ -64,7 +64,17 @@ public class StockDateEditServiceImpl implements StockDateEditService {
             return;                                                          // D9: the same day changes nothing
         }
         boolean orderOutbound = row.getMovementType() == StockMovementType.STOCK_OUT && row.getOrderLine() != null;
-        List<StockMovement> rows = orderOutbound ? orderRowsOfDay(row) : List.of(row);
+        List<StockMovement> rows = new ArrayList<>(orderOutbound ? orderRowsOfDay(row) : List.of(row));
+        // FEATURE_2612_06 R13 · D4: the correction rows move with the rows they correct, and so do their purchase
+        // records (a correction purchase sits on the original record's receipt).
+        Set<Long> rowIds = rows.stream().map(StockMovement::getId).collect(Collectors.toCollection(LinkedHashSet::new));
+        Map<Long, PurchaseRecord> correctionRecords = new LinkedHashMap<>();
+        for (StockMovement correction : stockMovementRepository.findByCorrectedMovementIdInOrderByIdAsc(List.copyOf(rowIds))) {
+            if (rowIds.add(correction.getId())) rows.add(correction);
+            if (correction.getPurchaseRecord() != null) {
+                correctionRecords.putIfAbsent(correction.getPurchaseRecord().getId(), correction.getPurchaseRecord());
+            }
+        }
 
         // D12 · D13 · D25: the purchase records and 「영수증 나중에」 receipts that follow the row, checked first.
         List<PurchaseRecord> records = new ArrayList<>();
@@ -77,7 +87,9 @@ public class StockDateEditServiceImpl implements StockDateEditService {
             }
             shares.stream().filter(s -> s.receiptKind() == PurchaseRecord.ReceiptKind.RECEIPT_LATER)
                     .forEach(s -> laterReceipts.putIfAbsent(s.getReceipt().getId(), s.getReceipt()));
-            requireAlone(laterReceipts.values(), shares.stream().map(PurchaseRecord::getId).collect(Collectors.toSet()));
+            Set<Long> moving = shares.stream().map(PurchaseRecord::getId).collect(Collectors.toSet());
+            moving.addAll(correctionRecords.keySet());
+            requireAlone(laterReceipts.values(), moving);
             if (record != null) {
                 records.add(record);
                 records.addAll(shares);
@@ -89,10 +101,14 @@ public class StockDateEditServiceImpl implements StockDateEditService {
             }
             if (record.receiptKind() == PurchaseRecord.ReceiptKind.RECEIPT_LATER) {
                 laterReceipts.put(record.getReceipt().getId(), record.getReceipt());
-                requireAlone(laterReceipts.values(), Set.of(record.getId()));
+                Set<Long> moving = new LinkedHashSet<>(correctionRecords.keySet());
+                moving.add(record.getId());
+                requireAlone(laterReceipts.values(), moving);
             }
             records.add(record);
         }
+        Set<Long> recordIds = records.stream().map(PurchaseRecord::getId).collect(Collectors.toSet());
+        correctionRecords.values().stream().filter(r -> !recordIds.contains(r.getId())).forEach(records::add);
         checkLimits(rows, newMovedOn);
 
         Map<Long, Long> before = records.isEmpty() ? Map.of() : latestMovers(List.of(row.getProduct().getId()));
@@ -103,10 +119,11 @@ public class StockDateEditServiceImpl implements StockDateEditService {
                 .map(r -> r.toBuilder().purchasedOn(newMovedOn).build()).toList());
         stockMovementRepository.flush();
         purchaseRecordRepository.flush();
-        if (orderOutbound) {
-            // D6: the same order as right after an outbound — re-split the undecided lots used, then the debts.
-            moved.stream().collect(Collectors.groupingBy(m -> m.getProduct().getId(), LinkedHashMap::new,
-                    Collectors.toList())).forEach(lotLedgerService::afterOutbound);
+        // FEATURE_2612_06 D25: every touched product is rebuilt.
+        Set<Long> productIds = new LinkedHashSet<>();
+        moved.forEach(m -> productIds.add(m.getProduct().getId()));
+        for (Long productId : productIds) {
+            lotLedgerService.rebuild(productId);
         }
         rebasePrices(before);
     }
@@ -126,27 +143,30 @@ public class StockDateEditServiceImpl implements StockDateEditService {
                 .collect(Collectors.groupingBy(m -> m.getPurchaseRecord().getId()));
         List<StockMovement> rows = new ArrayList<>();
         lines.forEach(line -> rows.addAll(rowsByRecord.getOrDefault(line.getId(), List.of())));
-        // D31: every blocked product at once, receipt line order, the earliest day per product.
-        Map<Long, LocalDate> firstOut = firstOutDays(rows);
-        Map<String, LocalDate> blocked = new LinkedHashMap<>();
-        for (PurchaseRecord line : lines) {
-            for (StockMovement m : rowsByRecord.getOrDefault(line.getId(), List.of())) {
-                LocalDate first = firstOut.get(m.getId());
-                if (first != null && newDay.isAfter(first)) {
-                    blocked.merge(line.getProduct().getProductName(), first, (a, b) -> a.isBefore(b) ? a : b);
-                }
+        // FEATURE_2612_06 R13 · D4: the correction rows move too (once each — a correction purchase may already be a
+        // line of this receipt), and their purchase records when not a line already.
+        List<PurchaseRecord> moving = new ArrayList<>(lines);
+        if (!rows.isEmpty()) {
+            Set<Long> rowIds = rows.stream().map(StockMovement::getId).collect(Collectors.toCollection(LinkedHashSet::new));
+            Set<Long> lineIds = lines.stream().map(PurchaseRecord::getId).collect(Collectors.toCollection(LinkedHashSet::new));
+            for (StockMovement correction : stockMovementRepository.findByCorrectedMovementIdInOrderByIdAsc(List.copyOf(rowIds))) {
+                if (!newDay.equals(correction.getMovedOn()) && rowIds.add(correction.getId())) rows.add(correction);
+                PurchaseRecord record = correction.getPurchaseRecord();
+                if (record != null && lineIds.add(record.getId())) moving.add(record);
             }
         }
-        if (!blocked.isEmpty()) {
-            throw new IllegalArgumentException(blocked.entrySet().stream()
-                    .map(e -> e.getKey() + ": " + firstOutMessage(e.getValue()))
-                    .collect(Collectors.joining("\n")));
-        }
-        Map<Long, Long> before = latestMovers(lines.stream().map(r -> r.getProduct().getId()).distinct().toList());
-        purchaseRecordRepository.saveAll(lines.stream().map(r -> r.toBuilder().purchasedOn(newDay).build()).toList());
+        Map<Long, Long> before = latestMovers(moving.stream().map(r -> r.getProduct().getId()).distinct().toList());
+        purchaseRecordRepository.saveAll(moving.stream().map(r -> r.toBuilder().purchasedOn(newDay).build()).toList());
         moveRows(rows, newDay);
         stockMovementRepository.flush();
         purchaseRecordRepository.flush();
+        // FEATURE_2612_06 D25 · D39: the products are rebuilt.
+        Set<Long> productIds = new LinkedHashSet<>();
+        moving.forEach(r -> productIds.add(r.getProduct().getId()));
+        rows.forEach(m -> productIds.add(m.getProduct().getId()));
+        for (Long productId : productIds) {
+            lotLedgerService.rebuild(productId);
+        }
         rebasePrices(before);
     }
 
@@ -196,7 +216,7 @@ public class StockDateEditServiceImpl implements StockDateEditService {
         }
     }
 
-    /** D5 · D27 · D33 · D34: today (KST) → the order day → the lot's day → the first outgoing day, rows in order. */
+    /** D5 · D34: today (KST) → the order day, rows in order (FEATURE_2612_06 D39). */
     private void checkLimits(List<StockMovement> rows, LocalDate newDay) {
         if (newDay.isAfter(LocalDate.now(SyncWindow.KST))) {
             throw new IllegalArgumentException(AFTER_TODAY_MESSAGE);
@@ -208,35 +228,6 @@ public class StockDateEditServiceImpl implements StockDateEditService {
                         + ")보다 앞으로 옮길 수 없습니다.");
             }
         }
-        for (StockMovement m : rows) {
-            StockMovement lot = m.getQuantity() < 0 ? m.getSourceMovement() : null;
-            if (lot != null && newDay.isBefore(lot.getMovedOn())) {
-                throw new IllegalArgumentException(monthDay(lot.getMovedOn())
-                        + " 입고에서 나간 줄이라 그보다 앞으로 옮길 수 없습니다.");
-            }
-        }
-        Map<Long, LocalDate> firstOut = firstOutDays(rows.stream().filter(m -> m.getQuantity() > 0).toList());
-        for (StockMovement m : rows) {
-            LocalDate first = firstOut.get(m.getId());
-            if (first != null && newDay.isAfter(first)) {
-                throw new IllegalArgumentException(firstOutMessage(first));
-            }
-        }
-    }
-
-    /** D27: the earliest day of the outgoing rows (order outbound · disposal · adjust −) of each lot. */
-    private Map<Long, LocalDate> firstOutDays(Collection<StockMovement> lots) {
-        Map<Long, LocalDate> first = new HashMap<>();
-        if (lots.isEmpty()) {
-            return first;
-        }
-        for (StockMovement out : stockMovementRepository
-                .findBySourceMovementIdIn(lots.stream().map(StockMovement::getId).toList())) {
-            if (out.getQuantity() < 0) {
-                first.merge(out.getSourceMovement().getId(), out.getMovedOn(), (a, b) -> a.isBefore(b) ? a : b);
-            }
-        }
-        return first;
     }
 
     /** D7 · D24: each row takes the new day and one correction row (KST wall clock, the login email). */
@@ -272,10 +263,6 @@ public class StockDateEditServiceImpl implements StockDateEditService {
                 costPropagationService.updateBasePrice(movers.get(0));
             }
         });
-    }
-
-    private static String firstOutMessage(LocalDate day) {
-        return "이 입고에서 " + monthDay(day) + "에 나간 기록이 있어 그보다 뒤로 옮길 수 없습니다.";
     }
 
     /** 「11월 3일」 — the 「○월 ○일」 of D34. */

@@ -156,7 +156,8 @@ class PurchaseListServiceTest {
         lenient().when(clock.instant()).thenReturn(NOW);
         // FEATURE_2611_22 D3 ①: addPurchase returns the id of the stock row it wrote.
         lenient().when(stockLedgerService.record(any())).thenReturn(new StockMovementView(900L, null, null, null,
-                null, null, StockMovementType.STOCK_IN, 0, null, null, null, null, null, null, null, null, List.of()));
+                null, null, StockMovementType.STOCK_IN, 0, null, null, null, null, null, null, null, null, List.of(),
+                null, null, null, List.of()));
     }
 
     private PurchaseCheck check(Long id, Product p, Seller seller, PurchaseCheckStatus status, int neededQty,

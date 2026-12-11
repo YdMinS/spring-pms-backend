@@ -88,7 +88,7 @@ public interface PurchaseReceiptService {
      * 「일별 입출고 내역」 [매입가 넣기] (FEATURE_2611_16 D1 ~ D3 · D5 · D6 · D11 ~ D19). Each line with an amount retypes
      * its purchase record (total or unit) and every stock row of that record; a checked 「상품 기준가에 반영」 moves the
      * registered price only when the record is the product's latest mover, otherwise the record stops reflecting
-     * (D3). Shares re-split their lot and the debts of the touched products are rewritten (D6). A blank line keeps
+     * (D3). The touched products are rebuilt ({@code LotLedgerService.rebuild}, FEATURE_2612_06 D25). A blank line keeps
      * its amount (D7).
      *
      * <p>With a photo: only 「영수증 나중에」 lines of one receipt → the photo goes to that receipt (D13) · only lines
@@ -112,7 +112,8 @@ public interface PurchaseReceiptService {
     /**
      * The row popup of 「일별 입출고 내역」 (FEATURE_2611_17 D5 · D10 · D17 ~ D23 · D26): one decided incoming row or one
      * share, saved in one transaction — nothing changes when a part is refused. Order: the seller ({@link #changeSeller}
-     * rules) → the price and photo of a purchase ({@link #retypePrices} rules, one line) or the price of an opening-stock
+     * rules) → the correction ({@code StockCorrectionService.correct}, FEATURE_2612_06 D3 · D9 — a count-only correction
+     * of a priced row keeps its amount) → the price and photo of a purchase ({@link #retypePrices} rules, one line) or the price of an opening-stock
      * or 「기타」 intake row (D17 · FEATURE_2611_22 D38: the row's unit price; an empty registered price takes it) → the
      * picked receipt (the purchase becomes one more line of it, D23 · D26) → the row's new day
      * ({@link com.pms.service.stock.StockDateEditService#moveRow} rules, FEATURE_2611_21 D9). receiptId = the receipt

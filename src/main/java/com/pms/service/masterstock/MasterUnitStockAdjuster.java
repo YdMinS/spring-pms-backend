@@ -36,7 +36,8 @@ import java.util.Set;
  * orders and the ledger. Callers: the 6 cancel sites ({@code OrderUpserter} ×2 · {@code ElevenstCancelRequestUpserter}
  * · {@code LotteonCancelRequestUpserter} · {@code CoupangReturnSyncServiceImpl} · {@code CoupangOrderCancelAdapter}),
  * the 3 new-line sites ({@code OrderUpserter} · {@code ElevenstOrderUpserter} · {@code LotteonOrderUpserter}) and
- * {@code StockLedgerServiceImpl.record} (return intake · exchange shipment).</p>
+ * {@code StockLedgerServiceImpl.record} (return intake · exchange shipment) and
+ * {@code StockCorrectionServiceImpl.correct} (their corrections, FEATURE_2612_06 D23).</p>
  *
  * <p>One unit of work per master (D46): lock → read unit stock and shortage → compute → save. The lock is
  * {@link MasterStockRecalculator#lockComponents}; nothing is read before it. Unit stock never goes below 0 — the

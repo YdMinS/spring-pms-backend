@@ -238,4 +238,37 @@ class CostBasisResolverTest {
         assertThat(saved.getValue().getCostBasis()).isEqualTo(CostBasis.LATEST);
         assertThat(saved.getValue().getCostAmount()).isEqualByComparingTo("5000");
     }
+
+    // --- recost (FEATURE_2612_06) ---
+
+    /** R16 · D42: the same grade and amount — nothing is saved. */
+    @Test
+    void testRecostSkipsSaveWhenCostIsUnchanged() {
+        givenProducts(product(PRODUCT_ID, "9999"));
+        OrderLine line = line(CostBasis.LOT_PRICE).toBuilder().costAmount(new BigDecimal("1500.00")).build();
+
+        boolean saved = resolver.recost(line, List.of(expanded(PRODUCT_ID, 3)),
+                Map.of(PRODUCT_ID, List.of(new CostBasisResolver.FilledPiece(new BigDecimal("500"), false, 3))),
+                Map.of());
+
+        assertThat(saved).isFalse();
+        verify(orderLineRepository, never()).save(any(OrderLine.class));
+    }
+
+    /** R16 · D28: a different amount is saved. */
+    @Test
+    void testRecostSavesWhenAmountChanges() {
+        givenProducts(product(PRODUCT_ID, "9999"));
+        OrderLine line = line(CostBasis.LOT_PRICE).toBuilder().costAmount(new BigDecimal("1500.00")).build();
+
+        boolean saved = resolver.recost(line, List.of(expanded(PRODUCT_ID, 3)),
+                Map.of(PRODUCT_ID, List.of(new CostBasisResolver.FilledPiece(new BigDecimal("600"), false, 3))),
+                Map.of());
+
+        assertThat(saved).isTrue();
+        ArgumentCaptor<OrderLine> captor = ArgumentCaptor.forClass(OrderLine.class);
+        verify(orderLineRepository).save(captor.capture());
+        assertThat(captor.getValue().getCostBasis()).isEqualTo(CostBasis.LOT_PRICE);
+        assertThat(captor.getValue().getCostAmount()).isEqualByComparingTo("1800");
+    }
 }

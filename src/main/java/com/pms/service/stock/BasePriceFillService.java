@@ -33,17 +33,15 @@ package com.pms.service.stock;
  * }
  * }</pre>
  *
- * <p>⚠️ The debts of the product are rewritten ({@code LotLedgerService.rebuildDebts}); the cost of orders that already
- * went out is never recalculated (FEATURE_2611_16 D5), except the orders a filled lot filled later, which are costed
- * again with the filled price ({@code StockFillService.recostFilled}, FEATURE_2611_22 D37).
+ * <p>⚠️ The product is rebuilt ({@code LotLedgerService.rebuild}, FEATURE_2612_06 D24 · D28): its debts and the cost of
+ * the orders that used a filled lot are written again.
  * <p>❌ A minus purchase row is never filled (FEATURE_2610_19 D135 ③), and nothing here moves {@code Product.price}.
  */
 public interface BasePriceFillService {
 
     /**
      * The product has a registered price: fill its purchases (quantity &gt; 0) and lots without a unit price, mark them
-     * 「미기입」, re-split the undecided lots of the filled shares, rewrite the product's debts and cost again the orders
-     * those lots filled later (FEATURE_2611_22 D37). No registered price or nothing empty → nothing changes.
+     * 「미기입」, rebuild the product (FEATURE_2612_06 D25). No registered price or nothing empty → nothing changes.
      *
      * @return how many purchases and lots were filled
      */

@@ -76,4 +76,18 @@ class PurchaseRecordRetypeTest {
         assertThat(PurchaseRecord.isLatestMover(target, List.of(record(4L, DAY.plusDays(1), 1)))).isFalse();
         assertThat(PurchaseRecord.isLatestMover(target, List.of(record(20L, DAY.minusDays(1), 1)))).isTrue();
     }
+
+    /** FEATURE_2612_06 D9 · R10: a count-only correction keeps the amount — 19 × 1,000 over 4 = 4,750. */
+    @Test
+    void keptAmountUnit_keepsAmount() {
+        assertThat(PurchaseRecord.keptAmountUnit(new BigDecimal("1000.0000"), 19, 4))
+                .isEqualTo(new BigDecimal("4750.0000"));
+    }
+
+    /** FEATURE_2612_06 D17 · R10: a combined count of 0 keeps the unit price. */
+    @Test
+    void keptAmountUnit_zeroCountKeepsUnit() {
+        assertThat(PurchaseRecord.keptAmountUnit(new BigDecimal("1000.0000"), 19, 0))
+                .isEqualTo(new BigDecimal("1000.0000"));
+    }
 }

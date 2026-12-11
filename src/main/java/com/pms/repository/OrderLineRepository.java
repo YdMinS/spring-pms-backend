@@ -120,6 +120,11 @@ public interface OrderLineRepository extends JpaRepository<OrderLine, Long> {
             "productListingOption", "productListingOption.masterProductOption"})
     Optional<OrderLine> findWithListingOptionById(Long id);
 
+    /** The lines a rebuild costs again, loaded at once (FEATURE_2612_06 D35 ④). */
+    @EntityGraph(attributePaths = {"order", "order.marketplaceAccount", "order.marketplaceAccount.seller",
+            "productListingOption", "productListingOption.masterProductOption"})
+    List<OrderLine> findWithListingOptionByIdIn(Collection<Long> ids);
+
     /**
      * id 목록으로 주문 라인 조회 — 발주처리·주문취소 전개용.
      *

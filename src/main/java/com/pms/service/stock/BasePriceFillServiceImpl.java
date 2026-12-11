@@ -26,7 +26,7 @@ public class BasePriceFillServiceImpl implements BasePriceFillService {
     private final PurchaseRecordRepository purchaseRecordRepository;
     private final StockMovementRepository stockMovementRepository;
     private final LotLedgerService lotLedgerService;
-    private final StockFillService stockFillService;
+    private final CorrectionRecordPricer correctionRecordPricer;
 
     @Override
     @Transactional
@@ -43,20 +43,14 @@ public class BasePriceFillServiceImpl implements BasePriceFillService {
         BigDecimal price = product.getPrice();
         LocalDateTime now = LocalDateTime.now();
         // The amounts are computed by the entities only (FEATURE_2610_19 D135 ① round 32).
-        purchaseRecordRepository.saveAll(records.stream().map(r -> r.withBasePriceFill(price, now)).toList());
+        // FEATURE_2612_06 D19: the correction records of a filled purchase take its unit price.
+        purchaseRecordRepository.saveAll(records.stream().map(r -> r.withBasePriceFill(price, now)).toList())
+                .forEach(saved -> correctionRecordPricer.followUnitPrice(saved));
         stockMovementRepository.saveAll(lots.stream().map(m -> m.withBasePriceFill(price, now)).toList());
         purchaseRecordRepository.flush();
         stockMovementRepository.flush();
-        // A filled share re-splits its undecided lot (as 「매입가 넣기」 does), then the debts are rewritten.
-        Set<Long> undecidedLots = new LinkedHashSet<>();
-        records.stream().filter(r -> r.getSourceMovement() != null)
-                .forEach(r -> undecidedLots.add(r.getSourceMovement().getId()));
-        undecidedLots.forEach(id -> lotLedgerService.resplit(stockMovementRepository.findById(id).orElseThrow()));
-        lotLedgerService.rebuildDebts(productId);
-        // FEATURE_2611_22 D37: the orders those lots filled later are costed again with the filled price.
-        Set<Long> filledLots = new LinkedHashSet<>(undecidedLots);
-        lots.forEach(m -> filledLots.add(m.getId()));
-        stockFillService.recostFilled(filledLots);
+        // FEATURE_2612_06 D25: the product is rebuilt (as 「매입가 넣기」 does).
+        lotLedgerService.rebuild(productId);
         return records.size() + lots.size();
     }
 

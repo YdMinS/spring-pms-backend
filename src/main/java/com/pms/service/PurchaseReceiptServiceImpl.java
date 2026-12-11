@@ -26,9 +26,11 @@ import com.pms.repository.SellerRepository;
 import com.pms.repository.StockMovementRepository;
 import com.pms.service.cost.CostPropagationService;
 import com.pms.service.stock.BasePriceFillService;
+import com.pms.service.stock.CorrectionRecordPricer;
 import com.pms.service.stock.LotLedgerService;
+import com.pms.service.stock.StockCorrectionService;
+import com.pms.service.stock.StockCorrections;
 import com.pms.service.stock.StockDateEditService;
-import com.pms.service.stock.StockFillService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -77,7 +79,8 @@ public class PurchaseReceiptServiceImpl implements PurchaseReceiptService {
     private final LotLedgerService lotLedgerService;
     private final BasePriceFillService basePriceFillService;
     private final StockDateEditService stockDateEditService;
-    private final StockFillService stockFillService;
+    private final StockCorrectionService stockCorrectionService;
+    private final CorrectionRecordPricer correctionRecordPricer;
 
     @Override
     @Transactional
@@ -173,8 +176,7 @@ public class PurchaseReceiptServiceImpl implements PurchaseReceiptService {
                 .toList());
 
         // D101: a new payer seller takes the stock rows of those lines; their quantity and price stay.
-        // FEATURE_2610_19 D149 · D132: the rows that used those lots follow too, assigned shares (D130) re-split their
-        // undecided lots, and the debts of the touched products are rewritten.
+        // FEATURE_2610_19 D149 · FEATURE_2612_06 D25: the lots take the new payer, then the touched products are rebuilt.
         if (payerChanged && !lines.isEmpty()) {
             List<StockMovement> movements = stockMovementRepository
                     .findByPurchaseRecordIdIn(lines.stream().map(PurchaseRecord::getId).toList());
@@ -272,7 +274,7 @@ public class PurchaseReceiptServiceImpl implements PurchaseReceiptService {
     /**
      * 「판매자 바꾸기」 (FEATURE_2611_01 D7 · D15): the rows and shares take the new seller — a row's purchase record and
      * every stock row of that record too — then {@link LotLedgerService#moveOwner} moves the rows that used them,
-     * re-splits the shares' lots and rewrites the debts (D6 · FEATURE_2610_19 D132 · D149).
+     * and rebuilds the touched products (FEATURE_2612_06 D25).
      */
     @Override
     @Transactional
@@ -402,8 +404,6 @@ public class PurchaseReceiptServiceImpl implements PurchaseReceiptService {
         // D3 · D6 · D19: retype each line with an amount, in the order sent. The amounts are computed by
         // PurchaseRecord only (D135 ① round 32).
         Set<Long> productIds = new LinkedHashSet<>();
-        Map<Long, StockMovement> lots = new LinkedHashMap<>();
-        Set<Long> pricedLots = new LinkedHashSet<>();
         for (int index = 0; index < records.size(); index++) {
             PurchaseRecord record = records.get(index);
             PurchasePriceRequest.Line line = request.lines().get(index);
@@ -413,21 +413,29 @@ public class PurchaseReceiptServiceImpl implements PurchaseReceiptService {
             boolean reflect = line.reflectToBasePrice() == null || line.reflectToBasePrice();
             boolean latest = reflect && PurchaseRecord.isLatestMover(record,
                     purchaseRecordRepository.findBasePriceMovers(record.getProduct().getId()));
-            PurchaseRecord saved = purchaseRecordRepository.save(
-                    record.withRetypedAmount(line.totalAmount(), line.unitPrice(), latest));
+            // FEATURE_2612_06 D19: a corrected purchase spreads a typed total over its combined count.
+            BigDecimal total = line.totalAmount();
+            BigDecimal unit = line.unitPrice();
+            List<PurchaseRecord> correctionRecords = correctionRecordPricer.correctionRecordsOf(record.getId());
+            if (!correctionRecords.isEmpty() && total != null && unit == null) {
+                int combined = record.getQuantity()
+                        + correctionRecords.stream().mapToInt(PurchaseRecord::getQuantity).sum();
+                if (combined < 1) {
+                    throw new IllegalArgumentException("개수가 0개라 총액으로 단가를 정할 수 없습니다.");
+                }
+                unit = PurchaseRecord.unitOfTotal(total, combined);
+                total = null;
+            }
+            PurchaseRecord saved = purchaseRecordRepository.save(record.withRetypedAmount(total, unit, latest));
+            correctionRecordPricer.followUnitPrice(saved);                      // FEATURE_2612_06 D19
             List<StockMovement> rows = stockMovementRepository.findByPurchaseRecordIdIn(List.of(record.getId()));
             stockMovementRepository.saveAll(rows.stream()       // FEATURE_2611_17 D22: a typed price drops 「미기입」
                     .map(m -> m.toBuilder().unitPrice(saved.getUnitPrice()).priceFromBaseAt(null).build()).toList());
-            rows.forEach(m -> pricedLots.add(m.getId()));
             if (latest) {
                 costPropagationService.updateBasePrice(saved);           // D3 — history PURCHASE_UPDATE
             }
             records.set(index, saved);
             productIds.add(record.getProduct().getId());
-            if (record.getSourceMovement() != null) {
-                lots.putIfAbsent(record.getSourceMovement().getId(), record.getSourceMovement());
-                pricedLots.add(record.getSourceMovement().getId());
-            }
         }
 
         Long receiptId = null;
@@ -442,21 +450,25 @@ public class PurchaseReceiptServiceImpl implements PurchaseReceiptService {
                     .photoUrl(storePhoto(photo))
                     .createdBy(currentUsername())
                     .build());
-            purchaseRecordRepository.saveAll(records.stream().map(r -> r.asReceiptLine(receipt)).toList());
+            for (PurchaseRecord bound : purchaseRecordRepository.saveAll(
+                    records.stream().map(r -> r.asReceiptLine(receipt)).toList())) {
+                correctionRecordPricer.followReceipt(bound);                    // FEATURE_2612_06 D10
+            }
             receiptId = receipt.getId();
         }
 
         purchaseRecordRepository.flush();
         stockMovementRepository.flush();
-        // D6: a retyped share re-splits its undecided lot, then the touched products' debts are rewritten.
-        lots.values().forEach(lotLedgerService::resplit);
-        productIds.forEach(lotLedgerService::rebuildDebts);
-        stockFillService.recostFilled(pricedLots);       // FEATURE_2611_22 D22 · D25: the orders those lots filled later
+        // FEATURE_2612_06 D25: the touched products are rebuilt — pieces, debts and order costs.
+        for (Long productId : productIds) {
+            lotLedgerService.rebuild(productId);         // FEATURE_2612_06 D25
+        }
         return new ReceiptCreateResult(receiptId);
     }
 
     /**
-     * The daily row popup (FEATURE_2611_17 D5): the checks of this request first, then the seller, the price or photo
+     * The daily row popup (FEATURE_2611_17 D5): the checks of this request first, then the seller, the correction
+     * (FEATURE_2612_06 D3), the price or photo
      * ({@link #retypePrices} runs its own checks there), the picked receipt and the row's new day
      * ({@link StockDateEditService#moveRow} runs its own checks there, FEATURE_2611_21 D9) — one transaction, so a
      * refusal in any part leaves nothing behind.
@@ -512,12 +524,17 @@ public class PurchaseReceiptServiceImpl implements PurchaseReceiptService {
         if (request.newMovedOn() != null && row == null) {
             throw new IllegalArgumentException("고칠 수 없는 줄입니다.");
         }
+        // FEATURE_2612_06 §3-4: a share is corrected through its undecided intake row, not here.
+        if (request.correctedQuantity() != null && row == null) {
+            throw new IllegalArgumentException("정정할 수 없는 줄입니다.");
+        }
         boolean dateMoves = row != null && request.newMovedOn() != null
                 && !request.newMovedOn().equals(row.getMovedOn());
         if (dateMoves && (withPhoto || request.receiptId() != null)) {
             throw new IllegalArgumentException("영수증에 묶인 입고는 날짜를 옮길 수 없습니다.");
         }
-        if (!sellerMoves && !withAmount && !withPhoto && request.receiptId() == null && !dateMoves) {
+        if (!sellerMoves && !withAmount && !withPhoto && request.receiptId() == null && !dateMoves
+                && request.correctedQuantity() == null) {
             throw new IllegalArgumentException("바꿀 내용이 없습니다.");
         }
         // D23: a picked receipt = one of that day with its photo, paid by the seller this row has after the save.
@@ -546,6 +563,27 @@ public class PurchaseReceiptServiceImpl implements PurchaseReceiptService {
                     row != null ? List.of(row.getId()) : List.of(),
                     row != null ? List.of() : List.of(record.getId())));
         }
+        // FEATURE_2612_06 D3 · D9 · R10: the correction, then a count-only correction of a priced row keeps its amount.
+        if (request.correctedQuantity() != null) {
+            StockCorrectionService.Corrected corrected = stockCorrectionService.correct(row.getId(),
+                    request.correctedQuantity(), request.correctionNote());
+            if (!withAmount && (record != null || openingPrice)) {
+                PurchaseRecord reread = record == null ? null : purchaseRecordRepository.findById(record.getId())
+                        .orElseThrow(() -> new ResourceNotFoundException("PurchaseRecord", record.getId()));
+                StockMovement rowNow = stockMovementRepository.findById(row.getId())
+                        .orElseThrow(() -> new ResourceNotFoundException("StockMovement", request.movementId()));
+                BigDecimal unit = reread != null ? reread.getUnitPrice() : rowNow.getUnitPrice();
+                BigDecimal kept = PurchaseRecord.keptAmountUnit(unit, corrected.before(), corrected.after());
+                if (kept != null && kept.compareTo(unit) != 0) {
+                    if (reread != null) {
+                        retypePrices(movedOn, new PurchasePriceRequest(null, List.of(new PurchasePriceRequest.Line(
+                                reread.getId(), null, kept, reread.getReflectToBasePrice()))), null);
+                    } else {
+                        priceOpeningStock(rowNow, null, kept);
+                    }
+                }
+            }
+        }
         Long receiptId = null;
         if (record != null && (withAmount || withPhoto)) {
             receiptId = retypePrices(movedOn, new PurchasePriceRequest(request.cardId(),
@@ -558,7 +596,8 @@ public class PurchaseReceiptServiceImpl implements PurchaseReceiptService {
             // D23 · D26: the purchase becomes one more line of the picked receipt (never merged into a line of it).
             PurchaseRecord saved = purchaseRecordRepository.findById(record.getId())
                     .orElseThrow(() -> new ResourceNotFoundException("PurchaseRecord", record.getId()));
-            purchaseRecordRepository.save(saved.asReceiptLine(picked));
+            PurchaseRecord line = purchaseRecordRepository.save(saved.asReceiptLine(picked));
+            correctionRecordPricer.followReceipt(line);                         // FEATURE_2612_06 D10
             receiptId = picked.getId();
         }
         if (dateMoves) {
@@ -569,13 +608,23 @@ public class PurchaseReceiptServiceImpl implements PurchaseReceiptService {
 
     /**
      * FEATURE_2611_17 D17 · D18: an opening-stock row — or an 「기타」 intake row, FEATURE_2611_22 D38 — takes the typed
-     * price (total → total / quantity); the registered price is filled only while it is empty (and the product's other
+     * price (total → total / combined count, FEATURE_2612_06 D19); the registered price is filled only while it is empty (and the product's other
      * empty prices follow it, D22). The debts are rewritten; the cost of orders that already went out stays
      * (FEATURE_2611_16 D5), except the orders this lot filled later, which are costed again (FEATURE_2611_22 D22).
      */
     private void priceOpeningStock(StockMovement row, BigDecimal totalAmount, BigDecimal unitPrice) {
-        BigDecimal unit = totalAmount != null
-                ? PurchaseRecord.unitOfTotal(totalAmount, row.getQuantity()) : PurchaseRecord.typedUnit(unitPrice);
+        BigDecimal unit;
+        if (totalAmount != null) {
+            // FEATURE_2612_06 D19: a typed total spreads over the row's combined count.
+            int combined = StockCorrections.effectiveQuantity(row,
+                    stockMovementRepository.findByCorrectedMovementIdInOrderByIdAsc(List.of(row.getId())));
+            if (combined < 1) {
+                throw new IllegalArgumentException("개수가 0개라 총액으로 단가를 정할 수 없습니다.");
+            }
+            unit = PurchaseRecord.unitOfTotal(totalAmount, combined);
+        } else {
+            unit = PurchaseRecord.typedUnit(unitPrice);
+        }
         StockMovement lot = stockMovementRepository.findById(row.getId())
                 .orElseThrow(() -> new ResourceNotFoundException("StockMovement", row.getId()));
         stockMovementRepository.save(lot.toBuilder().unitPrice(unit).priceFromBaseAt(null).build());
@@ -587,8 +636,7 @@ public class PurchaseReceiptServiceImpl implements PurchaseReceiptService {
             basePriceFillService.fillEmptyPrices(productId);
         }
         stockMovementRepository.flush();
-        lotLedgerService.rebuildDebts(productId);
-        stockFillService.recostFilled(List.of(row.getId()));
+        lotLedgerService.rebuild(productId);             // FEATURE_2612_06 D25
     }
 
     /** What of one undecided intake row no receipt took yet (D121 ①): its record minus the assigned records. */
@@ -623,7 +671,7 @@ public class PurchaseReceiptServiceImpl implements PurchaseReceiptService {
      * Per line: take the quantity from the day's intake rows, lowest record order first (D130); each part becomes one
      * purchase record of {@code owner} pointing at its intake row (found stock when {@code foundStockAt} is set), and
      * the intake row's undecided record gets the same quantity as a minus row. No stock row is written (D125). Then the
-     * touched rows are re-split and the debts rewritten (D131 · D132).
+     * touched products are rebuilt (FEATURE_2612_06 D25).
      */
     private void writeAssignment(Map<Long, List<StockMovement>> intakeByProduct, List<ReceiptLineRequest> lines,
                                  Seller owner, LocalDate purchasedOn, PurchaseReceipt receipt,
@@ -657,13 +705,10 @@ public class PurchaseReceiptServiceImpl implements PurchaseReceiptService {
             }
         }
         purchaseRecordRepository.flush();
-        // D130 · D131 · D132: the owners of those intake rows changed — re-split them and rewrite the debts.
-        for (StockMovement intake : touched) {
-            lotLedgerService.resplit(intake);
+        // D130 · FEATURE_2612_06 D25: the owners of those intake rows changed — rebuild the touched products.
+        for (Long productId : touched.stream().map(m -> m.getProduct().getId()).distinct().toList()) {
+            lotLedgerService.rebuild(productId);         // FEATURE_2612_06 D25
         }
-        touched.stream().map(m -> m.getProduct().getId()).distinct().forEach(lotLedgerService::rebuildDebts);
-        // FEATURE_2611_22 D25: the orders those intake rows filled later take the new share prices.
-        stockFillService.recostFilled(touched.stream().map(StockMovement::getId).toList());
     }
 
     /** 「영수증 없이 판매자 정하기」 · 「판매자 바꾸기」 seller — required, never back to 「미정」 (FEATURE_2610_19 D116 ⑤). */

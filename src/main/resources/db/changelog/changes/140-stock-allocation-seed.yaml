@@ -1,0 +1,22 @@
+# FEATURE_2612_06 D38: the old sources become the starting pieces; filled rows become pinned pieces.
+# StockAllocationRebuildRunner rewrites every product afterwards (property oclyx.migration.stock-allocation-rebuild-enabled).
+databaseChangeLog:
+
+  - changeSet:
+      id: 140-1-stock-allocation-seed
+      author: oclyx
+      comment: "FEATURE_2612_06 D38: stock_movement.source_movement_id -> stock_allocation pieces."
+      changes:
+        - sql:
+            sql: >
+              INSERT INTO stock_allocation
+                (tenant_id, product_id, movement_id, lot_movement_id, share_record_id, owner_seller_id,
+                 quantity, unit_price, fallback_unit_price, filled_at, filled_by)
+              SELECT m.tenant_id, m.product_id, m.id, m.source_movement_id, NULL, l.seller_id,
+                     m.quantity, l.unit_price, NULL, m.filled_at, m.filled_by
+              FROM stock_movement m
+              JOIN stock_movement l ON l.id = m.source_movement_id
+              WHERE m.source_movement_id IS NOT NULL
+      rollback:
+        - sql:
+            sql: "DELETE FROM stock_allocation"

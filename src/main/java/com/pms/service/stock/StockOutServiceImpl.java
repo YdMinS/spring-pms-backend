@@ -174,7 +174,7 @@ public class StockOutServiceImpl implements StockOutService {
                 confirmedByLine(List.of(line.getId())).getOrDefault(line.getId(), Map.of());
         Seller seller = sellerOf(line);
 
-        // FEATURE_2610_19 D42 · D48 ④: one row per lot the lot service picks; rows are written per product.
+        // FEATURE_2612_06 D30 · R19: one row per product under the order seller; its pieces come from the rebuild.
         Map<Long, List<StockMovement>> savedByProduct = new LinkedHashMap<>();
         for (OutboundConfirmRequest.ConfirmLine confirmLine : request.lines()) {
             int quantity = confirmLine.quantity();
@@ -193,55 +193,46 @@ public class StockOutServiceImpl implements StockOutService {
 
             Product product = productRepository.findById(confirmLine.productId())
                     .orElseThrow(() -> new ResourceNotFoundException("Product", confirmLine.productId()));
-            for (LotSlice slice : lotLedgerService.allocateOutbound(product, seller, quantity, request.movedOn())) {
-                StockMovement movement = stockMovementRepository.save(StockMovement.builder()
-                        .product(product)
-                        // FEATURE_2610_19 D124: the owner of the lot used (null = undecided lot), else the order seller.
-                        .seller(slice.seller())
-                        .movementType(StockMovementType.STOCK_OUT)
-                        // The server decides the sign — the request says "3 shipped", the ledger stores -3.
-                        .quantity(-slice.quantity())
-                        .location(StockLocationPolicy.resolve(product))
-                        // No reason (D7): for STOCK_OUT the order itself is the reason.
-                        // No unitPrice: the outbound cost is decided by cost_basis.
-                        .sourceMovement(slice.source())
-                        .orderLine(line)
-                        .movedOn(request.movedOn())
-                        .createdBy(currentUsername())
-                        .build());
-                savedByProduct.computeIfAbsent(product.getId(), k -> new ArrayList<>()).add(movement);
-            }
+            StockMovement movement = stockMovementRepository.save(StockMovement.builder()
+                    .product(product)
+                    // FEATURE_2612_06 R19: the order seller owns the row; whose goods left lives in the pieces.
+                    .seller(seller)
+                    .movementType(StockMovementType.STOCK_OUT)
+                    // The server decides the sign — the request says "3 shipped", the ledger stores -3.
+                    .quantity(-quantity)
+                    .location(StockLocationPolicy.resolve(product))
+                    // No reason (D7): for STOCK_OUT the order itself is the reason.
+                    // No unitPrice: the outbound cost is decided by cost_basis.
+                    .orderLine(line)
+                    .movedOn(request.movedOn())
+                    .createdBy(currentUsername())
+                    .build());
+            savedByProduct.computeIfAbsent(product.getId(), k -> new ArrayList<>()).add(movement);
         }
 
         // Bake the cost of the moment the goods left into the line (D20). Only the first outbound bakes it; the
         // resolver steps aside on the later partial outbounds — the cost must not shake with every outbound.
-        // FEATURE_2610_19 D138: the pieces taken from an undecided lot are costed at the registered price.
+        // FEATURE_2612_06 D28: the rebuild below costs the line again from its pieces.
         try {
-            costBasisResolver.snapshot(line, expansion.products(), undecidedQty(savedByProduct));
+            costBasisResolver.snapshot(line, expansion.products());
         } catch (RuntimeException e) {
             // 🔴 스냅샷 실패가 출고 확인을 막지 않는다. 실물은 이미 나갔고 원가는 나중에 채울 수 있지만
             // 재고는 되돌릴 수 없다. 조용히 삼키지 않도록 경고는 남긴다.
             log.warn("cost snapshot failed for order line {} — stock out is kept", line.getId(), e);
         }
 
-        // FEATURE_2610_19 D131 · D132 · D49: split undecided lots, rewrite the debts, notice the borrowed goods.
+        // FEATURE_2612_06 D24 · D25 · FEATURE_2610_19 D49: rebuild each product, then notice the borrowed goods.
         List<StockMovementView> saved = new ArrayList<>();
         for (Map.Entry<Long, List<StockMovement>> entry : savedByProduct.entrySet()) {
-            Map<Long, List<String>> notices = lotLedgerService.afterOutbound(entry.getKey(), entry.getValue());
+            Long productId = entry.getKey();
+            lotLedgerService.rebuild(productId);
+            Map<Long, List<String>> notices = lotLedgerService.notices(productId,
+                    entry.getValue().stream().map(StockMovement::getId).toList());
             for (StockMovement movement : entry.getValue()) {
                 saved.add(toView(movement, notices.getOrDefault(movement.getId(), List.of())));
             }
         }
         return saved;
-    }
-
-    /** Pieces per product taken from an undecided lot (seller null) by the rows just written (D138 ①). */
-    private Map<Long, Integer> undecidedQty(Map<Long, List<StockMovement>> savedByProduct) {
-        Map<Long, Integer> qty = new LinkedHashMap<>();
-        savedByProduct.forEach((productId, rows) -> rows.stream()
-                .filter(m -> m.getSourceMovement() != null && m.getSeller() == null)
-                .forEach(m -> qty.merge(productId, -m.getQuantity(), Integer::sum)));
-        return qty;
     }
 
     /** {@code status} 가 오면 그것 하나만, 없으면 둘 다. 종결 상태는 거부한다(작업 대상이 아니다). */
@@ -274,8 +265,7 @@ public class StockOutServiceImpl implements StockOutService {
     /**
      * The order's seller (PLAN 2609_29 D4). Outbound starts from an order (D11), so it is derived as
      * {@code orderLine → order → marketplaceAccount → seller} — the screen does not ask. FEATURE_2610_19: lots are
-     * picked for this seller (D33); a written row carries the owner of the lot it used (null = an undecided lot,
-     * no lot = this seller, D124).
+     * picked for this seller (D33); the written row carries this seller (FEATURE_2612_06 R19).
      */
     private Seller sellerOf(OrderLine line) {
         return line.getOrder().getMarketplaceAccount().getSeller();
@@ -300,7 +290,11 @@ public class StockOutServiceImpl implements StockOutService {
                 null,
                 m.getMovedOn(),
                 m.getCreatedBy(),
-                notices);
+                notices,
+                null,
+                null,
+                null,
+                List.of());
     }
 
     /** Same source as StockLedgerServiceImpl / OrderCancelAdapter.currentUsername() (PLAN 2609_28 D9). */

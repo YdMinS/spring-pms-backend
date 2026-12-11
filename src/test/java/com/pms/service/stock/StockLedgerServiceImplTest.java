@@ -13,11 +13,13 @@ import com.pms.domain.StockMovement;
 import com.pms.domain.StockMovementType;
 import com.pms.domain.StockReason;
 import com.pms.dto.request.StockMovementRequest;
-import com.pms.repository.LotShareUsageRepository;
+import com.pms.dto.response.AllocationTransfer;
+import com.pms.dto.response.StockBalanceView;
 import com.pms.repository.OrderClaimRepository;
 import com.pms.repository.ProductRepository;
 import com.pms.repository.PurchaseRecordRepository;
 import com.pms.repository.SellerRepository;
+import com.pms.repository.StockAllocationRepository;
 import com.pms.repository.StockMovementRepository;
 import com.pms.service.PurchaseSettingService;
 import com.pms.service.masterstock.MasterUnitStockAdjuster;
@@ -71,22 +73,10 @@ class StockLedgerServiceImplTest {
     @Mock private SellerRepository sellerRepository;
     @Mock private PurchaseSettingService purchaseSettingService;
     @Mock private LotLedgerService lotLedgerService;
-    @Mock private LotShareUsageRepository lotShareUsageRepository;
+    @Mock private StockAllocationRepository stockAllocationRepository;
     @Mock private MasterUnitStockAdjuster masterUnitStockAdjuster;
 
     @InjectMocks private StockLedgerServiceImpl service;
-
-    /**
-     * FEATURE_2610_19: the lot service is mocked as "stock link off" — one slice without a lot, owned by the row
-     * seller. The lot rules themselves are covered by {@code LotLedgerServiceImplTest}.
-     */
-    @BeforeEach
-    void givenNoLots() {
-        lenient().when(lotLedgerService.allocateOwn(any(), any(), anyInt()))
-                .thenAnswer(inv -> List.of(new LotSlice(null, inv.getArgument(1), inv.getArgument(2), null)));
-        lenient().when(lotLedgerService.allocateReturn(any(), any(), any(), anyInt()))
-                .thenAnswer(inv -> List.of(new LotSlice(null, inv.getArgument(2), inv.getArgument(3), null)));
-    }
 
     @AfterEach
     void clearSecurityContext() {
@@ -230,6 +220,41 @@ class StockLedgerServiceImplTest {
         assertThat(captureSaved().getQuantity()).isEqualTo(-3);
     }
 
+    /** FEATURE_2611_22 D34 · FEATURE_2612_06 R6: the smaller of on-hand and the own lots left is the limit. */
+    @Test
+    void testDisposalOverOwnStockLimitRejected() {
+        given(purchaseSettingService.isStockLinked()).willReturn(true);
+        given(productRepository.findById(PRODUCT_ID)).willReturn(Optional.of(PRODUCT));
+        given(sellerRepository.findById(SELLER_ID)).willReturn(Optional.of(SELLER));
+        given(lotLedgerService.ownLeft(PRODUCT, SELLER)).willReturn(1);
+        given(stockMovementRepository.findBalances(PRODUCT_ID, null, null))
+                .willReturn(List.of(new StockBalanceView(PRODUCT_ID, "양말A", null, SELLER_ID, "셀러A", 5)));
+
+        assertThatThrownBy(() -> service.record(new StockMovementRequest(PRODUCT_ID, SELLER_ID,
+                StockMovementType.DISPOSAL, 2, StockReason.DAMAGED, null, null, null, null, MOVED_ON)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("남은 재고 수량(1개)보다 많습니다.");
+        verify(lotLedgerService, never()).rebuild(any());
+    }
+
+    /** FEATURE_2612_06 D30 · D25: one row, no source, then the product is rebuilt. */
+    @Test
+    void testRecordWritesOneRowThenRebuilds() {
+        given(purchaseSettingService.isStockLinked()).willReturn(true);
+        stubSave();
+        given(lotLedgerService.ownLeft(PRODUCT, SELLER)).willReturn(10);
+        given(stockMovementRepository.findBalances(PRODUCT_ID, null, null))
+                .willReturn(List.of(new StockBalanceView(PRODUCT_ID, "양말A", null, SELLER_ID, "셀러A", 10)));
+
+        service.record(new StockMovementRequest(PRODUCT_ID, SELLER_ID, StockMovementType.DISPOSAL, 3,
+                StockReason.DAMAGED, null, null, null, null, MOVED_ON));
+
+        StockMovement saved = captureSaved();
+        assertThat(saved.getQuantity()).isEqualTo(-3);
+        assertThat(saved.getSourceMovement()).isNull();
+        verify(lotLedgerService).rebuild(PRODUCT_ID);
+    }
+
     @Test
     void testAdjustAcceptsNegativeQuantity() {
         stubSave();
@@ -285,6 +310,46 @@ class StockLedgerServiceImplTest {
         assertThat(saved.getQuantity()).isEqualTo(2);
         assertThat(saved.getOrderClaim().getId()).isEqualTo(21L);
         assertThat(saved.getReason()).isNull();
+    }
+
+    /** FEATURE_2612_06 D37: with the stock link on a return row carries the registered price. */
+    @Test
+    void testReturnInStoresRegisteredPriceWhenLinked() {
+        given(purchaseSettingService.isStockLinked()).willReturn(true);
+        Product priced = Product.builder().id(PRODUCT_ID).productName("양말A").price(new BigDecimal("1000")).build();
+        given(productRepository.findById(PRODUCT_ID)).willReturn(Optional.of(priced));
+        given(stockMovementRepository.save(any(StockMovement.class)))
+                .willAnswer(invocation -> invocation.getArgument(0));
+        MarketplaceAccount account = MarketplaceAccount.builder().id(1L).seller(SELLER).build();
+        given(orderClaimRepository.findById(21L))
+                .willReturn(Optional.of(OrderClaim.builder().id(21L).quantity(2).marketplaceAccount(account).build()));
+
+        service.record(new StockMovementRequest(PRODUCT_ID, SELLER_ID, StockMovementType.RETURN_IN, 2,
+                null, null, null, 21L, null, MOVED_ON));
+
+        StockMovement saved = captureSaved();
+        assertThat(saved.getUnitPrice()).isEqualByComparingTo("1000");
+        assertThat(saved.getQuantity()).isEqualTo(2);
+    }
+
+    /** FEATURE_2612_06 R15: the pieces of other products never move a line of the filtered product. */
+    @Test
+    void testBalancesWithProductFilterIgnoresOtherProductsTransfers() {
+        given(stockMovementRepository.findBalances(2L, null, null)).willReturn(List.of(
+                new StockBalanceView(2L, "P2", null, 10L, "A상사", 5),
+                new StockBalanceView(2L, "P2", null, 20L, "B상사", 3)));
+        given(stockAllocationRepository.findOwnerTransfers()).willReturn(List.of(
+                new AllocationTransfer(1L, 20L, 10L, -2),
+                new AllocationTransfer(2L, 20L, 10L, -1)));
+
+        List<StockBalanceView> lines = service.balances(2L, 10L, null);
+
+        assertThat(lines).singleElement().satisfies(l -> {
+            assertThat(l.productId()).isEqualTo(2L);
+            assertThat(l.sellerId()).isEqualTo(10L);
+            assertThat(l.onHand()).isEqualTo(6);
+        });
+        verify(sellerRepository, never()).findAllById(any());
     }
 
     /**

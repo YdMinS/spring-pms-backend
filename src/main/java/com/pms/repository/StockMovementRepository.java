@@ -63,12 +63,15 @@ public interface StockMovementRepository extends JpaRepository<StockMovement, Lo
                                         @Param("sellerId") Long sellerId,
                                         @Param("keyword") String keyword);
 
-    /** Ledger history for a (product, seller) / period. product + seller are fetched (open-in-view=false). */
+    /**
+     * Ledger history for a (product, seller) / period. product + seller are fetched (open-in-view=false). With a seller,
+     * also the order outbound rows whose pieces came from that seller's lots (FEATURE_2612_06 D41).
+     */
     @EntityGraph(attributePaths = {"product", "seller"})
     @Query("""
             select m from StockMovement m
             where (:productId is null or m.product.id = :productId)
-              and (:sellerId is null or m.seller.id = :sellerId)
+              and (:sellerId is null or m.seller.id = :sellerId or (m.movementType = com.pms.domain.StockMovementType.STOCK_OUT and exists (select a.id from StockAllocation a where a.movement = m and a.ownerSeller.id = :sellerId)))
               and m.movedOn >= :from and m.movedOn <= :to
             order by m.movedOn desc, m.id desc
             """)
@@ -133,6 +136,7 @@ public interface StockMovementRepository extends JpaRepository<StockMovement, Lo
               and r.quantity > (select coalesce(sum(m2.quantity), 0L) from StockMovement m2
                                   where m2.purchaseRecord.id = r.id
                                     and m2.movementType = com.pms.domain.StockMovementType.STOCK_IN)
+              and not exists (select c.id from StockMovement c where c.purchaseRecord.id = r.id and c.correctedMovement is not null)
             order by r.purchasedOn asc, r.id asc
             """)
     List<PurchaseCandidateView> findPurchaseCandidates(@Param("productId") Long productId);
@@ -206,6 +210,10 @@ public interface StockMovementRepository extends JpaRepository<StockMovement, Lo
     @EntityGraph(attributePaths = {"purchaseRecord"})
     List<StockMovement> findByIdIn(Collection<Long> ids);
 
+    /** The correction rows of these rows, record order (FEATURE_2612_06 D2). */
+    @EntityGraph(attributePaths = {"purchaseRecord", "correctedMovement"})
+    List<StockMovement> findByCorrectedMovementIdInOrderByIdAsc(Collection<Long> correctedMovementIds);
+
     /** Rows that used one of these lots (FEATURE_2610_19 D149 ① (b)). */
     List<StockMovement> findBySourceMovementIdIn(Collection<Long> sourceMovementIds);
 
@@ -238,9 +246,14 @@ public interface StockMovementRepository extends JpaRepository<StockMovement, Lo
               and m.movementType in (com.pms.domain.StockMovementType.STOCK_IN,
                                      com.pms.domain.StockMovementType.RETURN_IN,
                                      com.pms.domain.StockMovementType.ADJUST)
+              and m.correctedMovement is null
             order by m.id asc
             """)
     List<StockMovement> findUnpricedLots(@Param("productId") Long productId);
+
+    /** Every product with at least one ledger row (FEATURE_2612_06 R17 — the deploy rebuild walks them). */
+    @Query("select distinct m.product.id from StockMovement m order by m.product.id")
+    List<Long> findDistinctProductIds();
 
     /** FEATURE_2611_17 D22 (start-up fill): products with a registered price that still have an unpriced lot. */
     @Query("""
@@ -249,6 +262,7 @@ public interface StockMovementRepository extends JpaRepository<StockMovement, Lo
               and m.movementType in (com.pms.domain.StockMovementType.STOCK_IN,
                                      com.pms.domain.StockMovementType.RETURN_IN,
                                      com.pms.domain.StockMovementType.ADJUST)
+              and m.correctedMovement is null
             """)
     List<Long> findPricedProductIdsWithUnpricedLots();
 
@@ -260,15 +274,11 @@ public interface StockMovementRepository extends JpaRepository<StockMovement, Lo
             "orderLine.order.marketplaceAccount.seller"})
     @Query("""
             select m from StockMovement m
-            where m.product.id = :productId and m.quantity < 0 and m.sourceMovement is null and m.orderLine is not null
+            where m.product.id = :productId and m.quantity < 0 and m.orderLine is not null
               and m.movementType = com.pms.domain.StockMovementType.STOCK_OUT
             order by m.movedOn asc, m.id asc
             """)
     List<StockMovement> findEmptyOutbound(@Param("productId") Long productId);
-
-    /** FEATURE_2611_22 D22 · D25 · D37: the rows filled later from one of these lots, with their order line. */
-    @EntityGraph(attributePaths = {"orderLine"})
-    List<StockMovement> findByFilledAtIsNotNullAndSourceMovementIdIn(Collection<Long> sourceMovementIds);
 
     /** FEATURE_2611_22 D20: every outbound row of one order line, with its lot. */
     @EntityGraph(attributePaths = {"product", "sourceMovement"})

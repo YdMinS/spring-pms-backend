@@ -11,7 +11,7 @@ import org.springframework.stereotype.Repository;
 import java.util.Collection;
 import java.util.List;
 
-/** Borrowed outbound shares (FEATURE_2610_19 D51). Rewritten per product by {@code LotLedgerService.rebuildDebts}. */
+/** Borrowed outbound shares (FEATURE_2610_19 D51). Rewritten per product by {@code LotLedgerService.rebuild} (FEATURE_2612_06 D24). */
 @Repository
 public interface SellerDebtRepository extends JpaRepository<SellerDebt, Long> {
 

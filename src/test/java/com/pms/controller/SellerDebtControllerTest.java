@@ -13,6 +13,7 @@ import com.pms.domain.StockLocation;
 import com.pms.domain.StockMovement;
 import com.pms.domain.StockMovementType;
 import com.pms.domain.StockReason;
+import com.pms.domain.TenantPurchaseSetting;
 import com.pms.fixture.MarketplaceAccountFixture;
 import com.pms.repository.MarketplaceAccountRepository;
 import com.pms.repository.OrderLineRepository;
@@ -21,6 +22,7 @@ import com.pms.repository.ProductRepository;
 import com.pms.repository.SellerDebtRepository;
 import com.pms.repository.SellerRepository;
 import com.pms.repository.StockMovementRepository;
+import com.pms.repository.TenantPurchaseSettingRepository;
 import com.pms.service.stock.LotLedgerService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -55,6 +57,7 @@ class SellerDebtControllerTest extends BaseIntegrationTest {
     @Autowired private StockMovementRepository stockMovementRepository;
     @Autowired private SellerDebtRepository sellerDebtRepository;
     @Autowired private LotLedgerService lotLedgerService;
+    @Autowired private TenantPurchaseSettingRepository tenantPurchaseSettingRepository;
 
     private Seller sellerA;
     private Seller sellerB;
@@ -112,6 +115,7 @@ class SellerDebtControllerTest extends BaseIntegrationTest {
     /** D137 · D141 · D143 · D145 · D146: a 「미기입」 debt is filled and fixed; the empty registered price follows. */
     @Test
     void testFillAndFixUnitPrice() throws Exception {
+        tenantPurchaseSettingRepository.save(TenantPurchaseSetting.builder().stockLinked(true).build());
         Product product = productRepository.save(Product.builder().productName("빈값양말").build());
         StockMovement lot = stockMovementRepository.save(StockMovement.builder()
                 .product(product).seller(sellerB).movementType(StockMovementType.STOCK_IN).quantity(2)
@@ -125,10 +129,10 @@ class SellerDebtControllerTest extends BaseIntegrationTest {
                 .itemName("빈값양말").orderQty(1).cancelQty(0).holdQty(0).build());
         stockMovementRepository.save(StockMovement.builder()
                 .product(product).seller(sellerB).movementType(StockMovementType.STOCK_OUT).quantity(-1)
-                .location(StockLocation.OWN).sourceMovement(lot).orderLine(line).movedOn(DAY)
+                .location(StockLocation.OWN).orderLine(line).movedOn(DAY)
                 .createdBy("admin@test.com").build());
         stockMovementRepository.flush();
-        lotLedgerService.rebuildDebts(product.getId());
+        lotLedgerService.rebuild(product.getId());
         SellerDebt debt = sellerDebtRepository.findAll().get(0);
 
         mockMvc.perform(get(PATH).header("Authorization", "Bearer " + adminToken))
@@ -165,6 +169,7 @@ class SellerDebtControllerTest extends BaseIntegrationTest {
      */
     @Test
     void testRegisteredPriceFillsEmptyLotAndStaysTypeable() throws Exception {
+        tenantPurchaseSettingRepository.save(TenantPurchaseSetting.builder().stockLinked(true).build());
         Product product = productRepository.save(Product.builder().productName("나중가양말").active(true).build());
         StockMovement lot = stockMovementRepository.save(StockMovement.builder()
                 .product(product).seller(sellerB).movementType(StockMovementType.STOCK_IN).quantity(2)
@@ -178,10 +183,10 @@ class SellerDebtControllerTest extends BaseIntegrationTest {
                 .itemName("나중가양말").orderQty(1).cancelQty(0).holdQty(0).build());
         stockMovementRepository.save(StockMovement.builder()
                 .product(product).seller(sellerB).movementType(StockMovementType.STOCK_OUT).quantity(-1)
-                .location(StockLocation.OWN).sourceMovement(lot).orderLine(line).movedOn(DAY)
+                .location(StockLocation.OWN).orderLine(line).movedOn(DAY)
                 .createdBy("admin@test.com").build());
         stockMovementRepository.flush();
-        lotLedgerService.rebuildDebts(product.getId());
+        lotLedgerService.rebuild(product.getId());
 
         mockMvc.perform(patch("/api/products/" + product.getId()).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"price\":1000}").header("Authorization", "Bearer " + adminToken))

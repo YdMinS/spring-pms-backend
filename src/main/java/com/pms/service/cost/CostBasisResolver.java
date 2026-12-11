@@ -116,6 +116,29 @@ public class CostBasisResolver {
     }
 
     /**
+     * FEATURE_2612_06 D28 · D35 · D42: a line costed again after a rebuild — the same pieces as {@link #refill}, saved
+     * only when the grade or the amount differs from what the line holds now.
+     *
+     * @return true = saved
+     */
+    public boolean recost(OrderLine line, List<OrderLineExpander.ExpandedProduct> products,
+                          Map<Long, List<FilledPiece>> filled, Map<Long, Integer> undecidedQty) {
+        LineCost cost = resolve(line, products, filled, undecidedQty);
+        BigDecimal now = line.getCostAmount();
+        boolean sameAmount = (cost.amount() == null && now == null)
+                || (cost.amount() != null && now != null && cost.amount().compareTo(now) == 0);
+        if (cost.basis() == line.getCostBasis() && sameAmount) {
+            return false;
+        }
+        orderLineRepository.save(line.toBuilder()
+                .costBasis(cost.basis())
+                .costAmount(cost.amount())
+                .costSnapshotAt(LocalDateTime.now())
+                .build());
+        return true;
+    }
+
+    /**
      * 물품마다 등급·단가를 구해 라인 하나로 접는다.
      *
      * <p>⚠️ 단가를 못 구한 물품은 금액에 <b>기여하지 않고</b> 등급만 {@code LISTED} 로 끌어내린다.

@@ -14,19 +14,20 @@ import java.util.List;
  * one transaction — a refusal anywhere leaves nothing changed (D16).
  *
  * <ul>
- *   <li>Order outbound (D4 · D6): every outbound row of the same order on that day moves; the undecided lots they used
- *       are re-split and the product's debts rewritten ({@link LotLedgerService#afterOutbound}). Cost snapshots, sales
- *       and settlements are not recalculated (D10).</li>
+ *   <li>Order outbound (D4 · D6): every outbound row of the same order on that day moves; the product
+ *       is rebuilt ({@link LotLedgerService#rebuild}, FEATURE_2612_06 D25) — pieces, debts and order costs; sales and
+ *       settlements are not recalculated (D10 · FEATURE_2612_06 D27).</li>
  *   <li>Decided purchase row (D12 · D25): its purchase record's purchase day moves too, and a 「영수증 나중에」 receipt of
  *       it alone. A receipt with its photo blocks the move.</li>
  *   <li>Undecided intake row (D13 · D25): its record, its shares, the minus rows of those shares and their
  *       「영수증 나중에」 receipts move too. A share on a receipt with its photo blocks the move.</li>
  *   <li>Every other row (D15): only its day.</li>
  *   <li>A purchase day moved → the registered price follows a new latest mover only (D14 · D28).</li>
+ *   <li>Correction rows (FEATURE_2612_06 D4): move with the row they correct, and so do their purchase records.</li>
  * </ul>
  *
- * <p>Limits (D5 · D27 · D33 · D34): not after today (KST) · an order outbound not before its order day · an outgoing
- * row not before the day of the lot it came from · a lot not after the first day a row went out of it.
+ * <p>Limits (D5 · D34): not after today (KST) · an order outbound not before its order day. FEATURE_2612_06 D39 dropped
+ * the lot-day and first-outgoing-day limits.
  */
 public interface StockDateEditService {
 
@@ -38,9 +39,8 @@ public interface StockDateEditService {
      * a purchase on a receipt with its photo 「영수증에 묶인 입고는 날짜를 옮길 수 없습니다.」 · an undecided row with a share on
      * such a receipt 「영수증에 묶인 몫이 있어 날짜를 옮길 수 없습니다.」 · a 「영수증 나중에」 receipt holding other purchases
      * 「같은 영수증에 다른 입고가 함께 있어 날짜를 옮길 수 없습니다.」 · after today 「오늘 이후 날짜로는 옮길 수 없습니다.」 · before
-     * the order day 「주문일(○월 ○일)보다 앞으로 옮길 수 없습니다.」 · before the lot's day
-     * 「○월 ○일 입고에서 나간 줄이라 그보다 앞으로 옮길 수 없습니다.」 · after the first outgoing day
-     * 「이 입고에서 ○월 ○일에 나간 기록이 있어 그보다 뒤로 옮길 수 없습니다.」. Missing row → 404.
+     * the order day 「주문일(○월 ○일)보다 앞으로 옮길 수 없습니다.」. Missing row → 404. The product is rebuilt afterwards
+     * ({@code LotLedgerService.rebuild}, FEATURE_2612_06 D39).
      */
     void moveRow(Long movementId, LocalDate newMovedOn);
 
@@ -49,9 +49,8 @@ public interface StockDateEditService {
      * {@code newDay} moves there and the lines take that purchase day. A share keeps its undecided row (D30). Call it
      * before anything of the edit is written.
      *
-     * <p>400: after today 「구매일은 오늘 이후로 정할 수 없습니다.」 (D32) · a row after the first outgoing day of it → one
-     * line per product 「{상품명}: 이 입고에서 ○월 ○일에 나간 기록이 있어 그보다 뒤로 옮길 수 없습니다.」, joined by a line
-     * break (D31).
+     * <p>400: after today 「구매일은 오늘 이후로 정할 수 없습니다.」 (D32). The products are rebuilt afterwards
+     * ({@code LotLedgerService.rebuild}, FEATURE_2612_06 D39).
      *
      * @param lines the receipt's purchase records, record order, with their product
      */
