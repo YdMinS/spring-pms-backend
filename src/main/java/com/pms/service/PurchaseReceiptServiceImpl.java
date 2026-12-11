@@ -608,7 +608,7 @@ public class PurchaseReceiptServiceImpl implements PurchaseReceiptService {
 
     /**
      * FEATURE_2611_17 D17 · D18: an opening-stock row — or an 「기타」 intake row, FEATURE_2611_22 D38 — takes the typed
-     * price (total → total / quantity); the registered price is filled only while it is empty (and the product's other
+     * price (total → total / combined count, FEATURE_2612_06 D19); the registered price is filled only while it is empty (and the product's other
      * empty prices follow it, D22). The debts are rewritten; the cost of orders that already went out stays
      * (FEATURE_2611_16 D5), except the orders this lot filled later, which are costed again (FEATURE_2611_22 D22).
      */
