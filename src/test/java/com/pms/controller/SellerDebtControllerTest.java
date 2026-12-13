@@ -1,6 +1,7 @@
 package com.pms.controller;
 
 import com.pms.common.BaseIntegrationTest;
+import com.pms.domain.AmountBasis;
 import com.pms.domain.MarketplaceAccount;
 import com.pms.domain.Order;
 import com.pms.domain.OrderLine;
@@ -143,6 +144,9 @@ class SellerDebtControllerTest extends BaseIntegrationTest {
         mockMvc.perform(put(PATH + "/" + debt.getId() + "/unit-price").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"unitPrice\":1200}").header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isOk());
+        stockMovementRepository.flush();
+        assertThat(stockMovementRepository.findById(lot.getId()).orElseThrow().getAmountBasis())
+                .isEqualTo(AmountBasis.UNIT);                                    // FEATURE_2612_09 D20
         assertThat(productRepository.findById(product.getId()).orElseThrow().getPrice()).isEqualByComparingTo("1200");
 
         Long newDebtId = sellerDebtRepository.findAll().get(0).getId();
@@ -195,6 +199,7 @@ class SellerDebtControllerTest extends BaseIntegrationTest {
         assertThat(stockMovementRepository.findById(lot.getId()).orElseThrow()).satisfies(m -> {
             assertThat(m.getUnitPrice()).isEqualByComparingTo("1000");
             assertThat(m.isPriceFromBase()).isTrue();
+            assertThat(m.getAmountBasis()).isEqualTo(AmountBasis.UNIT);    // FEATURE_2612_09 D18
         });
         SellerDebt filled = sellerDebtRepository.findAll().get(0);
         assertThat(filled.getAmount()).isEqualByComparingTo("1000");

@@ -127,7 +127,7 @@ public class StockDailyServiceImpl implements StockDailyService {
                         .map(s -> new StockDailyRowView.Share(s.getId(), s.getSeller().getId(),
                                 s.getSeller().getSellerName(), s.getQuantity(), s.getTotalAmount(), s.receiptKind(),
                                 s.getReceipt() == null ? null : s.getReceipt().getId(), s.isNoReceiptShare(),
-                                s.getUnitPrice(), s.getUnitPrice() != null && s.isPriceFromBase()))
+                                s.getUnitPrice(), s.getUnitPrice() != null && s.isPriceFromBase(), s.getAmountBasis()))
                         .toList();
                 amount = undecidedAmount(m, shares, undecidedLeft);
                 priced = undecidedPriced(m, shares, undecidedLeft, amount);
@@ -166,7 +166,8 @@ public class StockDailyServiceImpl implements StockDailyService {
                     sourcePriceEditable, editsByRow.getOrDefault(m.getId(), List.of()),
                     fillable, filledLater, corrections.isEmpty() ? null : combined, correctionViews(corrections),
                     correctable, StockCorrectionServiceImpl.isAttachable(m, corrections), fillable ? empty : null,
-                    allocations(pieces), lotUses(usesByLot.getOrDefault(m.getId(), List.of()))));
+                    allocations(pieces), lotUses(usesByLot.getOrDefault(m.getId(), List.of())),
+                    record != null ? record.getAmountBasis() : m.getAmountBasis()));
         }
 
         // D147: products with an undecided quantity left among that day's purchases.

@@ -1,5 +1,6 @@
 package com.pms.domain;
 
+import com.pms.dto.request.PurchaseRecordRequest;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
@@ -89,5 +90,60 @@ class PurchaseRecordRetypeTest {
     void keptAmountUnit_zeroCountKeepsUnit() {
         assertThat(PurchaseRecord.keptAmountUnit(new BigDecimal("1000.0000"), 19, 0))
                 .isEqualTo(new BigDecimal("1000.0000"));
+    }
+
+    /** FEATURE_2612_09 D18 · D19: a typed total → TOTAL · a typed unit or the registered price → UNIT · none → null. */
+    @Test
+    void of_amountBasisByTypedSide() {
+        Product noPrice = Product.builder().id(3L).productName("장갑").build();
+        PurchaseRecord byTotal = PurchaseRecord.of(product, seller,
+                new PurchaseRecordRequest(1L, 2L, DAY, 3, new BigDecimal("2700"), null, null, null));
+        PurchaseRecord byUnit = PurchaseRecord.of(product, seller,
+                new PurchaseRecordRequest(1L, 2L, DAY, 3, null, new BigDecimal("900"), null, null));
+        PurchaseRecord byRegistered = PurchaseRecord.of(product, seller,
+                new PurchaseRecordRequest(1L, 2L, DAY, 3, null, null, null, null));
+        PurchaseRecord none = PurchaseRecord.of(noPrice, seller,
+                new PurchaseRecordRequest(3L, 2L, DAY, 3, null, null, null, null));
+
+        assertThat(byTotal.getAmountBasis()).isEqualTo(AmountBasis.TOTAL);
+        assertThat(byUnit.getAmountBasis()).isEqualTo(AmountBasis.UNIT);
+        assertThat(byRegistered.getAmountBasis()).isEqualTo(AmountBasis.UNIT);
+        assertThat(none.getAmountBasis()).isNull();
+    }
+
+    /** FEATURE_2612_09 D18 · D20: a unit price typed on the debt screen or filled from the registered price → UNIT. */
+    @Test
+    void withTypedUnitPriceAndBasePriceFill_markUnit() {
+        LocalDateTime at = LocalDateTime.of(2026, 11, 7, 9, 0);
+        PurchaseRecord typed = record(10L, DAY, 3).withAmountBasis(AmountBasis.TOTAL)
+                .withTypedUnitPrice(new BigDecimal("1000"), false, at);
+        PurchaseRecord filled = record(10L, DAY, 3).withAmountBasis(AmountBasis.TOTAL)
+                .withBasePriceFill(new BigDecimal("900"), at);
+
+        assertThat(typed.getAmountBasis()).isEqualTo(AmountBasis.UNIT);
+        assertThat(filled.getAmountBasis()).isEqualTo(AmountBasis.UNIT);
+    }
+
+    /** FEATURE_2612_09 D20: a retyped amount keeps the side — the caller marks a person's side. */
+    @Test
+    void withRetypedAmount_keepsAmountBasis() {
+        PurchaseRecord kept = record(10L, DAY, 3).withAmountBasis(AmountBasis.TOTAL)
+                .withRetypedAmount(null, new BigDecimal("1234.5"), false);
+        PurchaseRecord none = record(10L, DAY, 3).withRetypedAmount(new BigDecimal("1000"), null, true);
+
+        assertThat(kept.getAmountBasis()).isEqualTo(AmountBasis.TOTAL);
+        assertThat(kept.getUnitPrice()).isEqualTo(new BigDecimal("1234.5000"));
+        assertThat(none.getAmountBasis()).isNull();
+        assertThat(none.getUnitPrice()).isEqualTo(new BigDecimal("333.3333"));
+    }
+
+    /** FEATURE_2612_09 D20: a correction record carries no side — it is judged by the original. */
+    @Test
+    void correctionOf_carriesNoAmountBasis() {
+        PurchaseRecord correction = PurchaseRecord.correctionOf(
+                record(10L, DAY, 3).withAmountBasis(AmountBasis.TOTAL), -1);
+
+        assertThat(correction.getAmountBasis()).isNull();
+        assertThat(correction.getUnitPrice()).isEqualTo(new BigDecimal("900.0000"));
     }
 }
