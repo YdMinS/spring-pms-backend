@@ -73,4 +73,35 @@ class PurchaseRecordAssignmentTest {
         assertThat(minus.getTotalAmount()).isEqualByComparingTo("-1800.00");
         assertThat(minus.getSeller()).isNull();
     }
+
+    /** FEATURE_2612_09 D18 · D20: every part takes the typed side — total → TOTAL, unit or registered → UNIT, none → null. */
+    @Test
+    void assignedParts_amountBasisByTypedSide() {
+        Product noPrice = Product.builder().id(3L).productName("장갑").build();
+        List<PurchaseRecord> byTotal = PurchaseRecord.assignedParts(product, payer, DAY, new BigDecimal("1000"), null,
+                null, null, List.of(Map.entry(first, 2), Map.entry(second, 1)));
+        List<PurchaseRecord> byUnit = PurchaseRecord.assignedParts(product, payer, DAY, null, new BigDecimal("500"),
+                null, null, List.of(Map.entry(first, 2)));
+        List<PurchaseRecord> byRegistered = PurchaseRecord.assignedParts(product, payer, DAY, null, null, null, null,
+                List.of(Map.entry(first, 2)));
+        List<PurchaseRecord> none = PurchaseRecord.assignedParts(noPrice, payer, DAY, null, null, null, null,
+                List.of(Map.entry(first, 2)));
+
+        assertThat(byTotal).extracting(PurchaseRecord::getAmountBasis)
+                .containsExactly(AmountBasis.TOTAL, AmountBasis.TOTAL);
+        assertThat(byUnit).singleElement().extracting(PurchaseRecord::getAmountBasis).isEqualTo(AmountBasis.UNIT);
+        assertThat(byRegistered).singleElement().extracting(PurchaseRecord::getAmountBasis)
+                .isEqualTo(AmountBasis.UNIT);
+        assertThat(none).singleElement().extracting(PurchaseRecord::getAmountBasis).isNull();
+    }
+
+    /** FEATURE_2612_09 R3: the minus row of an assignment carries no side. */
+    @Test
+    void assignmentMinus_carriesNoAmountBasis() {
+        PurchaseRecord undecided = PurchaseRecord.builder().product(product).purchasedOn(DAY).quantity(3)
+                .unitPrice(new BigDecimal("900.0000")).reflectToBasePrice(false)
+                .amountBasis(AmountBasis.UNIT).build();
+
+        assertThat(PurchaseRecord.assignmentMinus(undecided, 2).getAmountBasis()).isNull();
+    }
 }

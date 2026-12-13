@@ -37,7 +37,7 @@ import java.time.LocalDateTime;
  * ledger at all). An order outbound is never rejected for it; with the stock link on, a disposal or an adjust − is
  * rejected when it takes more than is left (FEATURE_2611_22 D34).
  *
- * <p>⚠️ ddl-auto=validate (dev/prod) → the @Column definitions below must match changesets 071 + 078 + 122-1 + 129-1 + 131-1 + 139-1.
+ * <p>⚠️ ddl-auto=validate (dev/prod) → the @Column definitions below must match changesets 071 + 078 + 122-1 + 129-1 + 131-1 + 139-1 + 141-1.
  *
  * @see StockMovementType movement kinds and their sign
  * @see StockReason reason codes and which type each belongs to
@@ -179,6 +179,14 @@ public class StockMovement extends BaseEntity {
     private LocalDateTime priceFromBaseAt;
 
     /**
+     * The side a person last typed for an opening-stock or 「기타」 intake lot (FEATURE_2612_09 D16 · D20); null = an old
+     * lot or no price. A lot with a purchase record is judged by the record (D21).
+     */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "amount_basis", length = 10)
+    private AmountBasis amountBasis;
+
+    /**
      * Legacy (FEATURE_2612_06 D33): no longer written — a person's fill is a pinned piece of {@code stock_allocation};
      * changeset 140 copied these values there.
      */
@@ -266,9 +274,10 @@ public class StockMovement extends BaseEntity {
 
     /**
      * This lot with its empty unit price filled from the registered price (FEATURE_2611_17 D22): unit = that price at
-     * the stored scale (4, HALF_UP), the 「미기입」 mark set at {@code at}.
+     * the stored scale (4, HALF_UP), the 「미기입」 mark set at {@code at} and amountBasis UNIT (FEATURE_2612_09 D18).
      */
     public StockMovement withBasePriceFill(BigDecimal registeredPrice, LocalDateTime at) {
-        return toBuilder().unitPrice(PurchaseRecord.typedUnit(registeredPrice)).priceFromBaseAt(at).build();
+        return toBuilder().unitPrice(PurchaseRecord.typedUnit(registeredPrice)).priceFromBaseAt(at)
+                .amountBasis(AmountBasis.UNIT).build();
     }
 }

@@ -108,6 +108,15 @@ class StockDailyRowEditControllerTest extends BaseIntegrationTest {
         return objectMapper.readTree(body).get("data").get("rows");
     }
 
+    private JsonNode rowOf(long movementId) throws Exception {
+        for (JsonNode row : rows()) {
+            if (row.get("movementId").asLong() == movementId) {
+                return row;
+            }
+        }
+        throw new AssertionError("no row " + movementId);
+    }
+
     private static MockMultipartFile part(String json) {
         return new MockMultipartFile("request", "", "application/json", json.getBytes(StandardCharsets.UTF_8));
     }
@@ -292,5 +301,119 @@ class StockDailyRowEditControllerTest extends BaseIntegrationTest {
         });
         assertThat(rows().get(0).get("priceFromBase").asBoolean()).isTrue();
         assertThat(purchaseRecordRepository.findPricedProductIdsWithUnpricedPurchases()).isEmpty();
+    }
+
+    /** FEATURE_2612_09 R2 · R3: the typed side is recorded, a count-only edit keeps it, a typed unit price turns it UNIT. */
+    @Test
+    void testRowEditRecordsTypedSideAndKeepsItOnCountOnlyEdit() throws Exception {
+        intake(line(productId, 2, sellerAId, "PURCHASE"));
+        long m = rows().get(0).get("movementId").asLong();
+        long r = rowOf(m).get("recordId").asLong();
+        assertThat(rowOf(m).get("amountBasis").asText()).isEqualTo("UNIT");
+
+        edit("{\"movementId\":" + m + ",\"totalAmount\":3000,\"reflectToBasePrice\":false}", false)
+                .andExpect(status().isOk());
+        purchaseRecordRepository.flush();
+        assertThat(rowOf(m).get("amountBasis").asText()).isEqualTo("TOTAL");
+        assertThat(purchaseRecordRepository.findById(r).orElseThrow().getUnitPrice()).isEqualByComparingTo("1500");
+
+        edit("{\"movementId\":" + m + ",\"correctedQuantity\":3}", false).andExpect(status().isOk());
+        purchaseRecordRepository.flush();
+        JsonNode kept = rowOf(m);
+        assertThat(kept.get("amountBasis").asText()).isEqualTo("TOTAL");
+        assertThat(purchaseRecordRepository.findById(r).orElseThrow().getUnitPrice()).isEqualByComparingTo("1000");
+        assertThat(kept.get("amount").decimalValue()).isEqualByComparingTo("3000");
+
+        edit("{\"movementId\":" + m + ",\"correctedQuantity\":4,\"unitPrice\":1000,\"reflectToBasePrice\":false}",
+                false).andExpect(status().isOk());
+        JsonNode typed = rowOf(m);
+        assertThat(typed.get("amountBasis").asText()).isEqualTo("UNIT");
+        assertThat(typed.get("amount").decimalValue()).isEqualByComparingTo("4000");
+    }
+
+    /** FEATURE_2612_09 R6: keepTotal marks an old record TOTAL on a count-only edit and is ignored otherwise. */
+    @Test
+    void testRowEditKeepTotalMarksOldRecordTotal() throws Exception {
+        intake(line(productId, 2, sellerAId, "PURCHASE"));
+        long m = rows().get(0).get("movementId").asLong();
+        long r = rowOf(m).get("recordId").asLong();
+        purchaseRecordRepository.save(purchaseRecordRepository.findById(r).orElseThrow().toBuilder()
+                .amountBasis(null).build());
+        purchaseRecordRepository.flush();
+        assertThat(rowOf(m).get("amountBasis").isNull()).isTrue();
+
+        edit("{\"movementId\":" + m + ",\"correctedQuantity\":4,\"keepTotal\":true}", false)
+                .andExpect(status().isOk());
+        JsonNode kept = rowOf(m);
+        assertThat(kept.get("amountBasis").asText()).isEqualTo("TOTAL");
+        assertThat(kept.get("amount").decimalValue()).isEqualByComparingTo("2000");
+        assertThat(kept.get("unitPrices").get(0).get("unitPrice").decimalValue()).isEqualByComparingTo("500");
+
+        edit("{\"movementId\":" + m + ",\"correctedQuantity\":5,\"unitPrice\":700,\"keepTotal\":true,"
+                + "\"reflectToBasePrice\":false}", false).andExpect(status().isOk());
+        JsonNode typed = rowOf(m);
+        assertThat(typed.get("amountBasis").asText()).isEqualTo("UNIT");
+        assertThat(typed.get("amount").decimalValue()).isEqualByComparingTo("3500");
+
+        edit("{\"movementId\":" + m + ",\"sellerId\":" + sellerBId + ",\"keepTotal\":true}", false)
+                .andExpect(status().isOk());
+        JsonNode moved = rowOf(m);
+        assertThat(moved.get("amountBasis").asText()).isEqualTo("UNIT");
+        assertThat(moved.get("sellerName").asText()).isEqualTo("B상사");
+    }
+
+    /** FEATURE_2612_09 D16 · R2 · R3 · R6: an opening-stock lot records its side; an 「기타」 intake lot is UNIT. */
+    @Test
+    void testOpeningRowRecordsTypedSideAndKeepTotal() throws Exception {
+        intake(line(productId, 2, sellerAId, "OPENING"));
+        long o = rows().get(0).get("movementId").asLong();
+        assertThat(rowOf(o).get("amountBasis").asText()).isEqualTo("UNIT");
+
+        edit("{\"movementId\":" + o + ",\"totalAmount\":3000}", false).andExpect(status().isOk());
+        stockMovementRepository.flush();
+        assertThat(rowOf(o).get("amountBasis").asText()).isEqualTo("TOTAL");
+        assertThat(stockMovementRepository.findById(o).orElseThrow().getUnitPrice()).isEqualByComparingTo("1500");
+
+        edit("{\"movementId\":" + o + ",\"correctedQuantity\":3}", false).andExpect(status().isOk());
+        stockMovementRepository.flush();
+        assertThat(rowOf(o).get("amountBasis").asText()).isEqualTo("TOTAL");
+        assertThat(stockMovementRepository.findById(o).orElseThrow().getUnitPrice()).isEqualByComparingTo("1000");
+
+        stockMovementRepository.save(stockMovementRepository.findById(o).orElseThrow().toBuilder()
+                .amountBasis(null).build());
+        stockMovementRepository.flush();
+        edit("{\"movementId\":" + o + ",\"correctedQuantity\":4,\"keepTotal\":true}", false)
+                .andExpect(status().isOk());
+        stockMovementRepository.flush();
+        assertThat(rowOf(o).get("amountBasis").asText()).isEqualTo("TOTAL");
+        assertThat(stockMovementRepository.findById(o).orElseThrow().getUnitPrice()).isEqualByComparingTo("750");
+
+        mockMvc.perform(post("/api/admin/stock/movements").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"productId\":" + productId + ",\"sellerId\":" + sellerAId + ",\"movementType\":"
+                                + "\"STOCK_IN\",\"quantity\":2,\"reason\":\"ETC\",\"reasonNote\":\"샘플\",\"movedOn\":\""
+                                + DAY + "\"}")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk());
+        JsonNode etc = null;
+        for (JsonNode row : rows()) {
+            if ("ETC".equals(row.get("reason").asText())) {
+                etc = row;
+            }
+        }
+        assertThat(etc).isNotNull();
+        assertThat(etc.get("amountBasis").asText()).isEqualTo("UNIT");
+    }
+
+    /** FEATURE_2612_09 D21: the shares carry their record's side; the undecided row itself has none. */
+    @Test
+    void testSharesCarryAmountBasis() throws Exception {
+        intake(line(productId, 3, null, null));
+        assignWithout("RECEIPT_LATER", sellerAId, "\"totalAmount\":800,\"reflectToBasePrice\":false");
+        assignWithout("NO_RECEIPT", sellerBId, null);
+
+        JsonNode undecided = rows().get(0);
+        assertThat(undecided.get("amountBasis").isNull()).isTrue();
+        assertThat(undecided.get("shares").get(0).get("amountBasis").asText()).isEqualTo("TOTAL");
+        assertThat(undecided.get("shares").get(1).get("amountBasis").asText()).isEqualTo("UNIT");
     }
 }

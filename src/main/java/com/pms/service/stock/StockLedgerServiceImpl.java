@@ -1,5 +1,6 @@
 package com.pms.service.stock;
 
+import com.pms.domain.AmountBasis;
 import com.pms.domain.ClaimType;
 import com.pms.domain.OrderClaim;
 import com.pms.domain.Product;
@@ -102,6 +103,7 @@ public class StockLedgerServiceImpl implements StockLedgerService {
 
         // FEATURE_2611_17 D25: an 「기타」 intake without an amount carries the registered price, marked 「미기입」.
         LocalDateTime priceFromBaseAt = isEtcFilledFromBase(request, type, product) ? LocalDateTime.now() : null;
+        BigDecimal lotUnit = resolveUnitPrice(request, type, product, purchaseRecord, signed);
         // FEATURE_2612_06 D30: one row; which lots it used is written by the rebuild below (D24 · D25).
         StockMovement saved = stockMovementRepository.save(StockMovement.builder()
                 .product(product)
@@ -111,7 +113,8 @@ public class StockLedgerServiceImpl implements StockLedgerService {
                 .location(StockLocationPolicy.resolve(product))
                 .reason(request.reason())
                 .reasonNote(request.reasonNote())
-                .unitPrice(resolveUnitPrice(request, type, product, purchaseRecord, signed))
+                .unitPrice(lotUnit)
+                .amountBasis(openingBasis(type, request.reason(), lotUnit))
                 .priceFromBaseAt(priceFromBaseAt)
                 .orderClaim(orderClaim)
                 .purchaseRecord(purchaseRecord)
@@ -509,6 +512,18 @@ public class StockLedgerServiceImpl implements StockLedgerService {
             // ETC (optional): FEATURE_2611_17 D25 — no amount → the registered price (null when the product has none).
             default -> isEtcFilledFromBase(request, type, product) ? product.getPrice() : request.unitPrice();
         };
+    }
+
+    /**
+     * FEATURE_2612_09 D16 · D18: an opening-stock or 「기타」 intake lot with a unit price (typed or the registered price)
+     * is unit-typed.
+     */
+    private static AmountBasis openingBasis(StockMovementType type, StockReason reason, BigDecimal unit) {
+        if (type == StockMovementType.STOCK_IN && (reason == StockReason.OPENING || reason == StockReason.ETC)
+                && unit != null) {
+            return AmountBasis.UNIT;
+        }
+        return null;
     }
 
     /** FEATURE_2611_17 D25: an 「기타」 stock-in saved without an amount while the product has a registered price. */

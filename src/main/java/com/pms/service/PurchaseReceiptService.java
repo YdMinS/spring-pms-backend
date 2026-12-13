@@ -117,7 +117,8 @@ public interface PurchaseReceiptService {
      * or 「기타」 intake row (D17 · FEATURE_2611_22 D38: the row's unit price; an empty registered price takes it) → the
      * picked receipt (the purchase becomes one more line of it, D23 · D26) → the row's new day
      * ({@link com.pms.service.stock.StockDateEditService#moveRow} rules, FEATURE_2611_21 D9). receiptId = the receipt
-     * the photo went to or the picked receipt, null otherwise.
+     * the photo went to or the picked receipt, null otherwise. {@code keepTotal} on a count-only correction marks the
+     * record or lot TOTAL (FEATURE_2612_09 D24).
      *
      * <p>400: no request 「고칠 내용을 보내세요.」 · neither or both of movementId / shareRecordId 「고칠 줄을 고르세요.」 · a
      * row with nothing to edit 「고칠 수 없는 줄입니다.」 · a seller change on a row that is not a 「판매자 바꾸기」 target

@@ -1,5 +1,6 @@
 package com.pms.service;
 
+import com.pms.domain.AmountBasis;
 import com.pms.domain.PriceChangeReason;
 import com.pms.domain.Product;
 import com.pms.domain.PurchaseRecord;
@@ -192,6 +193,7 @@ public class SellerDebtServiceImpl implements SellerDebtService {
                     .priceFilledAt(now)
                     .basePriceFilledAt(setRegistered ? now : null)   // D146 ① · ② (c) clears it
                     .priceFromBaseAt(null)                           // FEATURE_2611_17 D22
+                    .amountBasis(AmountBasis.UNIT)                   // FEATURE_2612_09 D20
                     .build());
             if (setRegistered) {
                 BigDecimal newPrice = PurchaseRecord.registeredPriceOf(unit);

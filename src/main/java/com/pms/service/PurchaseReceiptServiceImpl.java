@@ -1,5 +1,6 @@
 package com.pms.service;
 
+import com.pms.domain.AmountBasis;
 import com.pms.domain.Product;
 import com.pms.domain.PurchaseReceipt;
 import com.pms.domain.PurchaseRecord;
@@ -338,6 +339,15 @@ public class PurchaseReceiptServiceImpl implements PurchaseReceiptService {
     @Override
     @Transactional
     public ReceiptCreateResult retypePrices(LocalDate movedOn, PurchasePriceRequest request, MultipartFile photo) {
+        return retypePrices(movedOn, request, photo, true);
+    }
+
+    /**
+     * {@code personTyped} false = a system recompute (a count-only correction keeping the amount): amountBasis stays
+     * (FEATURE_2612_09 D20).
+     */
+    private ReceiptCreateResult retypePrices(LocalDate movedOn, PurchasePriceRequest request, MultipartFile photo,
+                                             boolean personTyped) {
         if (request == null || movedOn == null) {
             throw new IllegalArgumentException("영수증 내용을 보내세요.");
         }
@@ -413,6 +423,7 @@ public class PurchaseReceiptServiceImpl implements PurchaseReceiptService {
             boolean reflect = line.reflectToBasePrice() == null || line.reflectToBasePrice();
             boolean latest = reflect && PurchaseRecord.isLatestMover(record,
                     purchaseRecordRepository.findBasePriceMovers(record.getProduct().getId()));
+            AmountBasis typedBasis = line.totalAmount() != null ? AmountBasis.TOTAL : AmountBasis.UNIT;
             // FEATURE_2612_06 D19: a corrected purchase spreads a typed total over its combined count.
             BigDecimal total = line.totalAmount();
             BigDecimal unit = line.unitPrice();
@@ -426,7 +437,9 @@ public class PurchaseReceiptServiceImpl implements PurchaseReceiptService {
                 unit = PurchaseRecord.unitOfTotal(total, combined);
                 total = null;
             }
-            PurchaseRecord saved = purchaseRecordRepository.save(record.withRetypedAmount(total, unit, latest));
+            PurchaseRecord saved = purchaseRecordRepository.save(personTyped
+                    ? record.withRetypedAmount(total, unit, latest).withAmountBasis(typedBasis)
+                    : record.withRetypedAmount(total, unit, latest));
             correctionRecordPricer.followUnitPrice(saved);                      // FEATURE_2612_06 D19
             List<StockMovement> rows = stockMovementRepository.findByPurchaseRecordIdIn(List.of(record.getId()));
             stockMovementRepository.saveAll(rows.stream()       // FEATURE_2611_17 D22: a typed price drops 「미기입」
@@ -563,7 +576,8 @@ public class PurchaseReceiptServiceImpl implements PurchaseReceiptService {
                     row != null ? List.of(row.getId()) : List.of(),
                     row != null ? List.of() : List.of(record.getId())));
         }
-        // FEATURE_2612_06 D3 · D9 · R10: the correction, then a count-only correction of a priced row keeps its amount.
+        // FEATURE_2612_06 D3 · D9 · R10: the correction, then a count-only correction of a priced row keeps its amount;
+        // keepTotal marks it TOTAL (FEATURE_2612_09 D24).
         if (request.correctedQuantity() != null) {
             StockCorrectionService.Corrected corrected = stockCorrectionService.correct(row.getId(),
                     request.correctedQuantity(), request.correctionNote());
@@ -577,9 +591,20 @@ public class PurchaseReceiptServiceImpl implements PurchaseReceiptService {
                 if (kept != null && kept.compareTo(unit) != 0) {
                     if (reread != null) {
                         retypePrices(movedOn, new PurchasePriceRequest(null, List.of(new PurchasePriceRequest.Line(
-                                reread.getId(), null, kept, reread.getReflectToBasePrice()))), null);
+                                reread.getId(), null, kept, reread.getReflectToBasePrice()))), null, false);
                     } else {
-                        priceOpeningStock(rowNow, null, kept);
+                        priceOpeningStock(rowNow, null, kept, null);
+                    }
+                }
+                if (Boolean.TRUE.equals(request.keepTotal())) {
+                    if (reread != null) {
+                        PurchaseRecord again = purchaseRecordRepository.findById(reread.getId())
+                                .orElseThrow(() -> new ResourceNotFoundException("PurchaseRecord", reread.getId()));
+                        purchaseRecordRepository.save(again.withAmountBasis(AmountBasis.TOTAL));
+                    } else {
+                        StockMovement again = stockMovementRepository.findById(rowNow.getId())
+                                .orElseThrow(() -> new ResourceNotFoundException("StockMovement", rowNow.getId()));
+                        stockMovementRepository.save(again.toBuilder().amountBasis(AmountBasis.TOTAL).build());
                     }
                 }
             }
@@ -588,9 +613,10 @@ public class PurchaseReceiptServiceImpl implements PurchaseReceiptService {
         if (record != null && (withAmount || withPhoto)) {
             receiptId = retypePrices(movedOn, new PurchasePriceRequest(request.cardId(),
                     List.of(new PurchasePriceRequest.Line(record.getId(), request.totalAmount(), request.unitPrice(),
-                            request.reflectToBasePrice()))), photo).receiptId();
+                            request.reflectToBasePrice()))), photo, true).receiptId();
         } else if (withAmount) {
-            priceOpeningStock(row, request.totalAmount(), request.unitPrice());
+            priceOpeningStock(row, request.totalAmount(), request.unitPrice(),
+                    request.totalAmount() != null ? AmountBasis.TOTAL : AmountBasis.UNIT);
         }
         if (picked != null) {
             // D23 · D26: the purchase becomes one more line of the picked receipt (never merged into a line of it).
@@ -611,8 +637,10 @@ public class PurchaseReceiptServiceImpl implements PurchaseReceiptService {
      * price (total → total / combined count, FEATURE_2612_06 D19); the registered price is filled only while it is empty (and the product's other
      * empty prices follow it, D22). The debts are rewritten; the cost of orders that already went out stays
      * (FEATURE_2611_16 D5), except the orders this lot filled later, which are costed again (FEATURE_2611_22 D22).
+     * {@code typedBasis} = the side typed, null = a system recompute that keeps amountBasis (FEATURE_2612_09 D20).
      */
-    private void priceOpeningStock(StockMovement row, BigDecimal totalAmount, BigDecimal unitPrice) {
+    private void priceOpeningStock(StockMovement row, BigDecimal totalAmount, BigDecimal unitPrice,
+                                   AmountBasis typedBasis) {
         BigDecimal unit;
         if (totalAmount != null) {
             // FEATURE_2612_06 D19: a typed total spreads over the row's combined count.
@@ -627,7 +655,8 @@ public class PurchaseReceiptServiceImpl implements PurchaseReceiptService {
         }
         StockMovement lot = stockMovementRepository.findById(row.getId())
                 .orElseThrow(() -> new ResourceNotFoundException("StockMovement", row.getId()));
-        stockMovementRepository.save(lot.toBuilder().unitPrice(unit).priceFromBaseAt(null).build());
+        stockMovementRepository.save(lot.toBuilder().unitPrice(unit).priceFromBaseAt(null)
+                .amountBasis(typedBasis == null ? lot.getAmountBasis() : typedBasis).build());
         Long productId = row.getProduct().getId();
         Product product = productRepository.findById(productId)
                 .orElseThrow(() -> new ResourceNotFoundException("Product", productId));

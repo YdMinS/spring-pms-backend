@@ -32,7 +32,7 @@ import java.util.Map;
  * while the stock link setting is on (FEATURE_2610_09 D65) — {@link #stockLinked} records which mode applied.
  *
  * <p>⚠️ ddl-auto=validate (prod) → the @Column definitions below must match the purchase_record DDL
- * (changesets 077 · 109-4 · 110-3 · 122-2 · 123-2 · 129-1).
+ * (changesets 077 · 109-4 · 110-3 · 122-2 · 123-2 · 129-1 · 141-1).
  *
  * @see com.pms.domain.StockMovement physical stock ledger
  */
@@ -140,6 +140,11 @@ public class PurchaseRecord extends BaseEntity {
     @Column(name = "price_from_base_at")
     private LocalDateTime priceFromBaseAt;
 
+    /** The side a person last typed (FEATURE_2612_09 D19 · D20); null = an old record or no amount typed (D15). */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "amount_basis", length = 10)
+    private AmountBasis amountBasis;
+
     /**
      * 이 매입이 {@code Product.price}(기준 원가)를 움직이는가 — <b>이 판정의 유일한 자리</b>
      * (FEATURE_2609_28 / PLAN D3·D4 ①).
@@ -185,6 +190,8 @@ public class PurchaseRecord extends BaseEntity {
      *       base price is not moved (FEATURE_2610_19 D135 ① ②); no registered price -> both stay null ("amount
      *       unknown"; never substitute zero) until the registered price appears ({@link #withBasePriceFill},
      *       FEATURE_2611_17 D22). A minus row is never filled (D135 ③).</li>
+     *   <li>amountBasis = TOTAL for a typed total, UNIT for a typed unit price or the registered price, null without an
+     *       amount (FEATURE_2612_09 D18 · D19).</li>
      * </ul>
      *
      * <p>⚠️ quantity is signed: a correction row is negative and its amount is negative too, so the
@@ -224,6 +231,7 @@ public class PurchaseRecord extends BaseEntity {
                 .totalAmount(resolvedTotal)
                 .unitPrice(resolvedUnit)
                 .reflectToBasePrice(reflect)
+                .amountBasis(total != null ? AmountBasis.TOTAL : (unit != null ? AmountBasis.UNIT : null))
                 .build();
     }
 
@@ -238,6 +246,8 @@ public class PurchaseRecord extends BaseEntity {
      *   <li>unit given → each part's total = unit × part quantity (scale 2, HALF_UP)</li>
      *   <li>neither given → the product's registered price at this moment, base price not moved (D135 ① ②); no
      *       registered price → both stay null and the reflect choice stays as sent (as in {@link #of})</li>
+     *   <li>every part takes amountBasis TOTAL for a typed total, UNIT for a typed unit price or the registered price,
+     *       null without one (FEATURE_2612_09 D18 · D20).</li>
      * </ul>
      *
      * @param parts the intake row and the quantity taken from it, per part; quantities add up to the line quantity
@@ -256,6 +266,7 @@ public class PurchaseRecord extends BaseEntity {
                 : (unitPrice != null ? unitPrice : product.getPrice());
         boolean filled = !typed && unit != null;
         boolean reflect = !filled && (reflectToBasePrice == null || reflectToBasePrice);
+        AmountBasis basis = totalAmount != null ? AmountBasis.TOTAL : (unit != null ? AmountBasis.UNIT : null);
         BigDecimal totalLeft = totalAmount;
         List<PurchaseRecord> records = new ArrayList<>();
         for (int index = 0; index < parts.size(); index++) {
@@ -278,6 +289,7 @@ public class PurchaseRecord extends BaseEntity {
                     .unitPrice(unit == null ? null : unit.setScale(UNIT_SCALE, RoundingMode.HALF_UP))
                     .reflectToBasePrice(reflect).stockLinked(true).receipt(receipt)
                     .sourceMovement(parts.get(index).getKey())
+                    .amountBasis(basis)
                     .build());
         }
         return records;
@@ -300,7 +312,8 @@ public class PurchaseRecord extends BaseEntity {
 
     /**
      * A unit price typed later on the debt screen (FEATURE_2610_19 D141 ② · D143): unit (scale 4, HALF_UP), total =
-     * unit × this record's quantity (scale 2, HALF_UP). Quantity, seller and purchase day stay.
+     * unit × this record's quantity (scale 2, HALF_UP). Quantity, seller and purchase day stay; amountBasis becomes
+     * UNIT (FEATURE_2612_09 D20).
      */
     public PurchaseRecord withTypedUnitPrice(BigDecimal typedUnitPrice, boolean reflect, LocalDateTime filledAt) {
         BigDecimal unit = typedUnit(typedUnitPrice);
@@ -310,6 +323,7 @@ public class PurchaseRecord extends BaseEntity {
                 .reflectToBasePrice(reflect)
                 .priceFilledAt(filledAt)
                 .priceFromBaseAt(null)
+                .amountBasis(AmountBasis.UNIT)
                 .build();
     }
 
@@ -351,8 +365,8 @@ public class PurchaseRecord extends BaseEntity {
 
     /**
      * The amount retyped by 「매입가 넣기」 (FEATURE_2611_16 D6 · D7): total given → unit = total / quantity (scale 4,
-     * HALF_UP), total at scale 2 · unit given → total = unit × quantity (scale 2, HALF_UP). Quantity, seller, purchase
-     * day, receipt and the debt screen mark stay; the 「미기입」 mark goes (FEATURE_2611_17 D22).
+     * HALF_UP), total at scale 2 · unit given → total = unit × quantity (scale 2, HALF_UP). Quantity, seller,
+     * purchase day, receipt, amountBasis and the debt screen mark stay; the 「미기입」 mark goes (FEATURE_2611_17 D22).
      *
      * @throws IllegalArgumentException both amounts or neither given (→ 400 via GlobalExceptionHandler)
      */
@@ -376,12 +390,18 @@ public class PurchaseRecord extends BaseEntity {
     /**
      * The empty unit price filled from the product's registered price (FEATURE_2611_17 D15 · D22): unit = that price
      * (scale 4, HALF_UP), total = unit × quantity (scale 2, HALF_UP), the base price is not moved and the 「미기입」 mark
-     * is set at {@code at}. Quantity, seller, purchase day and receipt stay.
+     * is set at {@code at}. Quantity, seller, purchase day and receipt stay; amountBasis becomes UNIT
+     * (FEATURE_2612_09 D18).
      */
     public PurchaseRecord withBasePriceFill(BigDecimal registeredPrice, LocalDateTime at) {
         BigDecimal unit = typedUnit(registeredPrice);
         return toBuilder().unitPrice(unit).totalAmount(totalOf(unit, quantity)).reflectToBasePrice(false)
-                .priceFromBaseAt(at).build();
+                .priceFromBaseAt(at).amountBasis(AmountBasis.UNIT).build();
+    }
+
+    /** This record with the side a person typed (FEATURE_2612_09 D20 · D23) — amounts stay. */
+    public PurchaseRecord withAmountBasis(AmountBasis basis) {
+        return toBuilder().amountBasis(basis).build();
     }
 
     /** Whether the unit price was filled from the registered price — the 「미기입」 mark (FEATURE_2611_17 D22). */
@@ -429,7 +449,8 @@ public class PurchaseRecord extends BaseEntity {
      * The correction record of a corrected purchase intake (FEATURE_2612_06 D10 · R9): the original's product, seller,
      * purchase day, receipt, stock link mode and unit price with {@code quantity} (the signed difference); total = unit ×
      * quantity (scale 2, HALF_UP), null without a unit price. It never moves the base price and carries no share,
-     * debt-screen, found-stock or 「미기입」 mark.
+     * debt-screen, found-stock or 「미기입」 mark, and no amountBasis — it is judged by the original (FEATURE_2612_09
+     * D20).
      */
     public static PurchaseRecord correctionOf(PurchaseRecord original, int quantity) {
         BigDecimal unit = original.getUnitPrice();
