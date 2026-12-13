@@ -26,6 +26,9 @@ import java.time.LocalDate;
  *                           a share takes none (D13)
  * @param correctedQuantity  the right count of the row (FEATURE_2612_06 D3 · D9 · §3-3); null = no correction
  * @param correctionNote     the note of that correction; blank = none
+ * @param keepTotal          true = 「총액 … 지킴」 picked in the row popup: read only with {@code correctedQuantity} and no
+ *                           amount on a purchase or an opening-stock / 「기타」 row, it marks the original record (or the
+ *                           lot) TOTAL after the kept-amount recompute (FEATURE_2612_09 D23 · D24); ignored otherwise
  */
 public record DailyRowEditRequest(
         Long movementId,
@@ -38,5 +41,6 @@ public record DailyRowEditRequest(
         Long cardId,
         LocalDate newMovedOn,
         @Min(value = 0, message = "맞는 개수는 0 이상이어야 합니다.") Integer correctedQuantity,
-        @Size(max = 500) String correctionNote
+        @Size(max = 500) String correctionNote,
+        Boolean keepTotal
 ) {}

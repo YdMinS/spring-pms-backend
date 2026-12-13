@@ -1,0 +1,26 @@
+# Amount basis — the side a person last typed (FEATURE_2612_09 D10 · D16 · D19 · D20).
+#   141-1 purchase_record.amount_basis · stock_movement.amount_basis = TOTAL | UNIT, NULL = not known.
+# ⚠️ No true/false column → no MySQL BIT follow-up.
+# ⚠️ No data change (D15): old rows stay NULL.
+databaseChangeLog:
+
+  - changeSet:
+      id: 141-1-amount-basis
+      author: oclyx
+      comment: "FEATURE_2612_09 D10 D16: purchase_record.amount_basis, stock_movement.amount_basis (TOTAL / UNIT, null = not known)."
+      changes:
+        - addColumn:
+            tableName: purchase_record
+            columns:
+              - column:
+                  name: amount_basis
+                  type: VARCHAR(10)
+        - addColumn:
+            tableName: stock_movement
+            columns:
+              - column:
+                  name: amount_basis
+                  type: VARCHAR(10)
+      rollback:
+        - dropColumn: { tableName: stock_movement, columnName: amount_basis }
+        - dropColumn: { tableName: purchase_record, columnName: amount_basis }

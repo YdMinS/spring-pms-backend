@@ -1,5 +1,6 @@
 package com.pms.dto.response;
 
+import com.pms.domain.AmountBasis;
 import com.pms.domain.PurchaseRecord;
 import com.pms.domain.StockMovementType;
 import com.pms.domain.StockReason;
@@ -56,6 +57,8 @@ import java.util.List;
  * @param emptyQuantity the empty count of a {@code fillable} row (R12); null otherwise
  * @param allocations   the pieces of this row per lot, lot day then lot id (D30 · D37); empty = none
  * @param lotUses       what left this row as its lot, per outgoing row, its day then its id (D44 · R21); empty = none
+ * @param amountBasis   the side a person typed — the purchase record's when {@code recordId} is set, otherwise the
+ *                      lot's; null = not known (FEATURE_2612_09 D21)
  */
 public record StockDailyRowView(
         Long movementId,
@@ -92,7 +95,8 @@ public record StockDailyRowView(
         boolean attachable,
         Integer emptyQuantity,
         List<Allocation> allocations,
-        List<LotUse> lotUses
+        List<LotUse> lotUses,
+        AmountBasis amountBasis
 ) {
     /** One correction row of the row (FEATURE_2612_06 D2): its id, signed quantity, who, when (KST wall clock), note. */
     public record Correction(Long movementId, int quantity, String correctedBy, LocalDateTime correctedAt, String note) {}
@@ -110,11 +114,12 @@ public record StockDailyRowView(
     /**
      * One share of an undecided intake row (FEATURE_2611_16 D8): its purchase record, owner, quantity, amount (the
      * record's total; null = 「미기입」) and receipt kind, plus its unit price (null = 「미기입」) and the 「미기입」 mark of
-     * a unit price filled from the registered price (FEATURE_2611_17 D2 · D22).
+     * a unit price filled from the registered price (FEATURE_2611_17 D2 · D22), and the share record's amountBasis
+     * (FEATURE_2612_09 D21).
      */
     public record Share(Long recordId, Long sellerId, String sellerName, int quantity, BigDecimal amount,
                         PurchaseRecord.ReceiptKind receiptKind, Long receiptId, boolean sellerChangeable,
-                        BigDecimal unitPrice, boolean priceFromBase) {}
+                        BigDecimal unitPrice, boolean priceFromBase, AmountBasis amountBasis) {}
 
     /** One unit price and how many pieces of the row carry it (FEATURE_2611_17 D16). */
     public record UnitCount(BigDecimal unitPrice, int quantity) {

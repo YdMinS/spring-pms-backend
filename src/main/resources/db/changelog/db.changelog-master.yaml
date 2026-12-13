@@ -280,3 +280,5 @@ databaseChangeLog:
       file: db/changelog/changes/139-stock-allocation.yaml
   - include:
       file: db/changelog/changes/140-stock-allocation-seed.yaml
+  - include:
+      file: db/changelog/changes/141-amount-basis.yaml
