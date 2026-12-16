@@ -16,12 +16,10 @@ import com.pms.dto.response.ShippingCostUnknownRow;
 import com.pms.repository.CarrierRateRepository;
 import com.pms.repository.PlatformCarrierCodeRepository;
 import com.pms.repository.ShipmentParcelRepository;
-import com.pms.service.CarrierCodeService;
 import com.pms.service.CarrierOption;
 import com.pms.service.coupang.SyncWindow;
 import com.pms.service.packing.CombinedParcels;
 import com.pms.service.packing.ParcelTimes;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -45,7 +43,7 @@ import java.util.TreeMap;
  * <p>One parcel row:
  * <ul>
  *   <li>day = KST date of {@code packedAt} (packed) or {@code createdAt} (pending)</li>
- *   <li>packed → counted; its rate on that day × (1 + VAT) via {@link CarrierRate#chargeWithVat} is added, or it is
+ *   <li>packed → counted; its rate on that day × (1 + VAT, 0 when 「택배비에 부가세 10% 더하기」 is off — FEATURE_2612_10 D9) via {@link CarrierRate#chargeWithVat} is added, or it is
  *       counted as unknown amount when no rate is found (D7)</li>
  *   <li>pending → counted as unpacked (D25)</li>
  *   <li>a packed row closed together with other rows of the same box (same invoice number and packedAt) that is not the box's {@link CombinedParcels#costCarrier} is skipped entirely (FEATURE_2612_02 D9)</li>
@@ -65,23 +63,24 @@ public class ShippingCostServiceImpl implements ShippingCostService {
     private final ShipmentParcelRepository shipmentParcelRepository;
     private final CarrierRateRepository carrierRateRepository;
     private final PlatformCarrierCodeRepository platformCarrierCodeRepository;
-    private final CarrierCodeService carrierCodeService;
-    private final BigDecimal feeVatRate;
+    private final CarrierNameLookup carrierNameLookup;
+    private final ShippingCostSettingService shippingCostSettingService;
 
     public ShippingCostServiceImpl(ShipmentParcelRepository shipmentParcelRepository,
                                    CarrierRateRepository carrierRateRepository,
                                    PlatformCarrierCodeRepository platformCarrierCodeRepository,
-                                   CarrierCodeService carrierCodeService,
-                                   @Value("${oclyx.pricing.fee-vat-rate:0.1}") BigDecimal feeVatRate) {
+                                   CarrierNameLookup carrierNameLookup,
+                                   ShippingCostSettingService shippingCostSettingService) {
         this.shipmentParcelRepository = shipmentParcelRepository;
         this.carrierRateRepository = carrierRateRepository;
         this.platformCarrierCodeRepository = platformCarrierCodeRepository;
-        this.carrierCodeService = carrierCodeService;
-        this.feeVatRate = feeVatRate;
+        this.carrierNameLookup = carrierNameLookup;
+        this.shippingCostSettingService = shippingCostSettingService;
     }
 
     @Override
     public ShippingCostByChannelResponse byChannel(LocalDate from, LocalDate to) {
+        BigDecimal vatRate = shippingCostSettingService.carrierVatRate();
         Period period = period(from, to);
         DeliveryChargeBook book = book();
 
@@ -109,7 +108,7 @@ public class ShippingCostServiceImpl implements ShippingCostService {
             Tally sellerTally = sellerTallies.computeIfAbsent(seller.getId(), id -> new Tally());
             Tally accountTally = accountTallies.computeIfAbsent(account.getId(), id -> new Tally());
             for (Tally tally : List.of(total, sellerTally, accountTally)) {
-                add(tally, parcel, day, book);
+                add(tally, parcel, day, book, vatRate);
             }
         }
 
@@ -129,6 +128,7 @@ public class ShippingCostServiceImpl implements ShippingCostService {
     @Override
     public List<ShippingCostDateRow> byDate(LocalDate from, LocalDate to, ShippingCostUnit unit, Long sellerId,
                                             Long accountId) {
+        BigDecimal vatRate = shippingCostSettingService.carrierVatRate();
         Period period = period(from, to);
         ShippingCostUnit rowUnit = unit == null ? ShippingCostUnit.DAY : unit;
 
@@ -165,7 +165,7 @@ public class ShippingCostServiceImpl implements ShippingCostService {
             String key = rowUnit == ShippingCostUnit.MONTH ? YearMonth.from(day).toString() : day.toString();
             Tally tally = rows.get(key);
             if (tally != null) {
-                add(tally, parcel, day, book);
+                add(tally, parcel, day, book, vatRate);
             }
         }
 
@@ -207,7 +207,7 @@ public class ShippingCostServiceImpl implements ShippingCostService {
             if (reason == null) {
                 continue;
             }
-            String carrierName = carrierName(parcel, order.getPlatform(), optionsByPlatform);
+            String carrierName = carrierNameLookup.nameOf(parcel, order.getPlatform(), optionsByPlatform);
             String carrierLabel = carrierName != null ? carrierName : parcel.getCarrierCode();
             result.add(new ShippingCostUnknownRow(parcel.getId(), day.toString(),
                     account.getSeller().getSellerName(), order.getPlatform().name(), account.getAccountAlias(),
@@ -217,26 +217,6 @@ public class ShippingCostServiceImpl implements ShippingCostService {
         result.sort(Comparator.comparing(ShippingCostUnknownRow::packedDate)
                 .thenComparing(ShippingCostUnknownRow::parcelId));
         return result;
-    }
-
-    /**
-     * The carrier name of a list row (FEATURE_2612_01 R7): the parcel's own name, else the name of its code among the
-     * platform's carrier options (read once per platform per request), else null.
-     */
-    private String carrierName(ShipmentParcel parcel, Platform platform,
-                               Map<Platform, List<CarrierOption>> optionsByPlatform) {
-        if (parcel.getCarrierName() != null && !parcel.getCarrierName().isBlank()) {
-            return parcel.getCarrierName();
-        }
-        String code = parcel.getCarrierCode();
-        if (code == null || platform == null) {
-            return null;
-        }
-        return optionsByPlatform.computeIfAbsent(platform, carrierCodeService::findOptions).stream()
-                .filter(option -> option.deliveryCompanyCode().equals(code))
-                .findFirst()
-                .map(CarrierOption::carrierName)
-                .orElse(null);
     }
 
     private Period period(LocalDate from, LocalDate to) {
@@ -265,12 +245,12 @@ public class ShippingCostServiceImpl implements ShippingCostService {
         return kst == null ? null : kst.toLocalDate();
     }
 
-    private void add(Tally tally, ShipmentParcel parcel, LocalDate day, DeliveryChargeBook book) {
+    private void add(Tally tally, ShipmentParcel parcel, LocalDate day, DeliveryChargeBook book, BigDecimal vatRate) {
         if (parcel.getStatus() == ParcelStatus.PACKED) {
             tally.packedCount++;
             book.costOn(parcel.getOrderShipment().getOrder().getPlatform(), parcel.getCarrierCode(), day)
                     .ifPresentOrElse(
-                            cost -> tally.amount = tally.amount.add(CarrierRate.chargeWithVat(cost, feeVatRate)),
+                            cost -> tally.amount = tally.amount.add(CarrierRate.chargeWithVat(cost, vatRate)),
                             () -> tally.unknownAmountCount++);
         } else if (parcel.getStatus() == ParcelStatus.PENDING) {
             tally.unpackedCount++;

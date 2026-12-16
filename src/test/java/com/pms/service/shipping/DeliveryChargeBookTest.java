@@ -52,4 +52,52 @@ class DeliveryChargeBookTest {
                 cost -> assertThat(cost).isEqualByComparingTo("3000"));
         assertThat(book.missingReason(Platform.COUPANG, " cjgls ", day)).isEmpty();
     }
+
+    private DeliveryChargeBook bookOf(CarrierRate... rates) {
+        return DeliveryChargeBook.of(
+                List.of(PlatformCarrierCode.builder().id(1L).carrier(carrier).platform(Platform.COUPANG)
+                        .deliveryCompanyCode("CJGLS").build()),
+                List.of(rates));
+    }
+
+    private CarrierRate rate(long id, LocalDate effectiveDate, boolean wholeMonth, String cost, boolean isDefault) {
+        return CarrierRate.builder().id(id).carrier(carrier).type("기본").cost(new BigDecimal(cost))
+                .effectiveDate(effectiveDate).wholeMonth(wholeMonth).isDefault(isDefault).build();
+    }
+
+    @Test
+    void testWholeMonthRateAppliesFromFirstDay() {
+        DeliveryChargeBook book = bookOf(
+                rate(1L, LocalDate.of(2026, 10, 1), false, "3000", false),
+                rate(2L, LocalDate.of(2026, 11, 12), true, "3500", false));
+
+        assertThat(book.costOn(Platform.COUPANG, "CJGLS", LocalDate.of(2026, 11, 3))).hasValueSatisfying(
+                cost -> assertThat(cost).isEqualByComparingTo("3500"));
+        assertThat(book.costOn(Platform.COUPANG, "CJGLS", LocalDate.of(2026, 10, 31))).hasValueSatisfying(
+                cost -> assertThat(cost).isEqualByComparingTo("3000"));
+    }
+
+    @Test
+    void testLaterDayInSameMonthWinsOverWholeMonth() {
+        DeliveryChargeBook book = bookOf(
+                rate(1L, LocalDate.of(2026, 11, 12), true, "3500", false),
+                rate(2L, LocalDate.of(2026, 11, 20), false, "3700", false));
+
+        assertThat(book.costOn(Platform.COUPANG, "CJGLS", LocalDate.of(2026, 11, 25))).hasValueSatisfying(
+                cost -> assertThat(cost).isEqualByComparingTo("3700"));
+        assertThat(book.costOn(Platform.COUPANG, "CJGLS", LocalDate.of(2026, 11, 15))).hasValueSatisfying(
+                cost -> assertThat(cost).isEqualByComparingTo("3500"));
+        assertThat(book.costOn(Platform.COUPANG, "CJGLS", LocalDate.of(2026, 11, 5))).hasValueSatisfying(
+                cost -> assertThat(cost).isEqualByComparingTo("3500"));
+    }
+
+    @Test
+    void testSameAppliesFromPicksLaterEffectiveDate() {
+        DeliveryChargeBook book = bookOf(
+                rate(1L, LocalDate.of(2026, 12, 1), false, "3000", true),
+                rate(2L, LocalDate.of(2026, 12, 12), true, "3200", false));
+
+        assertThat(book.costOn(Platform.COUPANG, "CJGLS", LocalDate.of(2026, 12, 5))).hasValueSatisfying(
+                cost -> assertThat(cost).isEqualByComparingTo("3200"));
+    }
 }

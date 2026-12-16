@@ -7,7 +7,7 @@ import java.math.BigDecimal;
  *
  * <p>sellerA = the smaller seller id. {@code debtorId} = who owes the {@code balance} to the other (null = 0).
  * The balance nets borrowed shares both ways and the settlements that are not cancelled; 「미기입」 shares are left
- * out and counted in {@code unknownCount}. A pair with balance 0 and no 「미기입」 is not listed.
+ * out and counted in {@code unknownCount}. Shipping debts (FEATURE_2612_10 D12) add to the balance; a share whose carrier rate is unknown counts in {@code shippingUnknownCount} (D16 · D31). A pair with balance 0, no 「미기입」 and no unknown shipping charge is not listed.
  */
 public record SellerDebtPairView(
         Long sellerAId,
@@ -16,5 +16,6 @@ public record SellerDebtPairView(
         String sellerBName,
         Long debtorId,
         BigDecimal balance,
-        int unknownCount
+        int unknownCount,
+        int shippingUnknownCount
 ) {}

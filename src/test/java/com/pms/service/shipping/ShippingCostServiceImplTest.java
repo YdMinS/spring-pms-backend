@@ -35,6 +35,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -49,6 +50,7 @@ class ShippingCostServiceImplTest {
     @Mock private CarrierRateRepository carrierRateRepository;
     @Mock private PlatformCarrierCodeRepository platformCarrierCodeRepository;
     @Mock private CarrierCodeService carrierCodeService;
+    @Mock private ShippingCostSettingService shippingCostSettingService;
 
     private ShippingCostServiceImpl service;
 
@@ -63,7 +65,8 @@ class ShippingCostServiceImplTest {
     @BeforeEach
     void setUp() {
         service = new ShippingCostServiceImpl(shipmentParcelRepository, carrierRateRepository,
-                platformCarrierCodeRepository, carrierCodeService, new BigDecimal("0.1"));
+                platformCarrierCodeRepository, new CarrierNameLookup(carrierCodeService), shippingCostSettingService);
+        lenient().when(shippingCostSettingService.carrierVatRate()).thenReturn(new BigDecimal("0.1"));
     }
 
     private void givenCommon() {
@@ -109,6 +112,18 @@ class ShippingCostServiceImplTest {
         assertThat(second.channels().get(0).platform()).isEqualTo("ELEVENST");
         assertThat(second.channels().get(0).accountAlias()).isNull();
         assertCounts(second.channels().get(0).counts(), 0, "0", 0, 1);
+    }
+
+    /** FEATURE_2612_10 D9: 「택배비에 부가세 10% 더하기」 off = the registered cost as is. */
+    @Test
+    void testCarrierVatOffUsesRegisteredCost() {
+        givenCommon();
+        given(shippingCostSettingService.carrierVatRate()).willReturn(BigDecimal.ZERO);
+
+        ShippingCostByChannelResponse response =
+                service.byChannel(LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 30));
+
+        assertCounts(response.total(), 3, "6200", 1, 1);
     }
 
     @Test

@@ -29,14 +29,7 @@ public class CarrierRateServiceImpl implements CarrierRateService {
         if (request.getIsDefault()) {
             carrierRateRepository.findByIsDefaultTrue()
                     .ifPresent(existing -> {
-                        CarrierRate updated = CarrierRate.builder()
-                                .id(existing.getId())
-                                .carrier(existing.getCarrier())
-                                .type(existing.getType())
-                                .cost(existing.getCost())
-                                .effectiveDate(existing.getEffectiveDate())
-                                .isDefault(false)
-                                .build();
+                        CarrierRate updated = existing.toBuilder().isDefault(false).build();
                         carrierRateRepository.save(updated);
                     });
         }
@@ -54,6 +47,7 @@ public class CarrierRateServiceImpl implements CarrierRateService {
                         ? request.getEffectiveDate()
                         : LocalDate.now())
                 .isDefault(request.getIsDefault())
+                .wholeMonth(Boolean.TRUE.equals(request.getWholeMonth()))
                 .build();
 
         CarrierRate saved = carrierRateRepository.save(carrierRate);
@@ -85,14 +79,7 @@ public class CarrierRateServiceImpl implements CarrierRateService {
             carrierRateRepository.findByIsDefaultTrue()
                     .ifPresent(existing -> {
                         if (!existing.getId().equals(id)) {
-                            CarrierRate updated = CarrierRate.builder()
-                                    .id(existing.getId())
-                                    .carrier(existing.getCarrier())
-                                    .type(existing.getType())
-                                    .cost(existing.getCost())
-                                    .effectiveDate(existing.getEffectiveDate())
-                                    .isDefault(false)
-                                    .build();
+                            CarrierRate updated = existing.toBuilder().isDefault(false).build();
                             carrierRateRepository.save(updated);
                         }
                     });
@@ -114,6 +101,7 @@ public class CarrierRateServiceImpl implements CarrierRateService {
                         ? request.getEffectiveDate()
                         : carrierRate.getEffectiveDate())
                 .isDefault(request.getIsDefault())
+                .wholeMonth(request.getWholeMonth() != null ? request.getWholeMonth() : carrierRate.isWholeMonth())
                 .build();
 
         CarrierRate saved = carrierRateRepository.save(updated);
@@ -138,6 +126,7 @@ public class CarrierRateServiceImpl implements CarrierRateService {
                 .cost(carrierRate.getCost())
                 .effectiveDate(carrierRate.getEffectiveDate())
                 .isDefault(carrierRate.getIsDefault())
+                .wholeMonth(carrierRate.isWholeMonth())
                 .build();
     }
 }

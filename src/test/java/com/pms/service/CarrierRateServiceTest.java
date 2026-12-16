@@ -190,4 +190,66 @@ public class CarrierRateServiceTest {
         assertThat(response.getCarrierId()).isEqualTo(8L);
         assertThat(response.getCarrier()).isEqualTo("우체국택배");
     }
+
+    @Test
+    public void create_wholeMonthMissing_savesFalse() {
+        given(carrierRepository.findById(4L)).willReturn(Optional.of(carrier));
+        given(carrierRateRepository.save(any(CarrierRate.class)))
+                .willAnswer(inv -> inv.<CarrierRate>getArgument(0).toBuilder().id(1L).build());
+
+        CarrierRateResponse response = carrierRateService.createCarrierRate(requestBuilder().build());
+
+        ArgumentCaptor<CarrierRate> captor = ArgumentCaptor.forClass(CarrierRate.class);
+        verify(carrierRateRepository).save(captor.capture());
+        assertThat(captor.getValue().isWholeMonth()).isFalse();
+        assertThat(response.getWholeMonth()).isFalse();
+    }
+
+    @Test
+    public void update_wholeMonthMissing_keepsStored() {
+        CarrierRate existing = CarrierRate.builder()
+                .id(1L)
+                .carrier(carrier)
+                .type("EXPRESS")
+                .cost(new BigDecimal("15.50"))
+                .effectiveDate(LocalDate.of(2026, 6, 1))
+                .isDefault(false)
+                .wholeMonth(true)
+                .build();
+        given(carrierRateRepository.findById(1L)).willReturn(Optional.of(existing));
+        given(carrierRepository.findById(4L)).willReturn(Optional.of(carrier));
+        given(carrierRateRepository.save(any(CarrierRate.class)))
+                .willAnswer(inv -> inv.getArgument(0));
+
+        carrierRateService.updateCarrierRate(1L, requestBuilder().build());
+
+        ArgumentCaptor<CarrierRate> captor = ArgumentCaptor.forClass(CarrierRate.class);
+        verify(carrierRateRepository).save(captor.capture());
+        assertThat(captor.getValue().isWholeMonth()).isTrue();
+    }
+
+    @Test
+    public void create_isDefaultTrue_demotionKeepsWholeMonth() {
+        Carrier other = Carrier.builder().id(7L).name("한진택배").isActive(true).build();
+        CarrierRate existingDefault = CarrierRate.builder()
+                .id(9L)
+                .carrier(other)
+                .type("STANDARD")
+                .cost(new BigDecimal("10.00"))
+                .effectiveDate(LocalDate.now())
+                .isDefault(true)
+                .wholeMonth(true)
+                .build();
+        given(carrierRateRepository.findByIsDefaultTrue()).willReturn(Optional.of(existingDefault));
+        given(carrierRepository.findById(4L)).willReturn(Optional.of(carrier));
+        given(carrierRateRepository.save(any(CarrierRate.class)))
+                .willAnswer(inv -> inv.getArgument(0));
+
+        carrierRateService.createCarrierRate(requestBuilder().isDefault(true).build());
+
+        ArgumentCaptor<CarrierRate> captor = ArgumentCaptor.forClass(CarrierRate.class);
+        verify(carrierRateRepository, org.mockito.Mockito.times(2)).save(captor.capture());
+        assertThat(captor.getAllValues().get(0).getIsDefault()).isFalse();
+        assertThat(captor.getAllValues().get(0).isWholeMonth()).isTrue();
+    }
 }
