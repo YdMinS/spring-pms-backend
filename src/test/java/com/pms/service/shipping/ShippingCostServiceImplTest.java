@@ -65,7 +65,7 @@ class ShippingCostServiceImplTest {
     @BeforeEach
     void setUp() {
         service = new ShippingCostServiceImpl(shipmentParcelRepository, carrierRateRepository,
-                platformCarrierCodeRepository, carrierCodeService, shippingCostSettingService);
+                platformCarrierCodeRepository, new CarrierNameLookup(carrierCodeService), shippingCostSettingService);
         lenient().when(shippingCostSettingService.carrierVatRate()).thenReturn(new BigDecimal("0.1"));
     }
 

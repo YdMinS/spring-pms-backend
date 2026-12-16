@@ -2,14 +2,21 @@ package com.pms.controller;
 
 import com.pms.common.BaseIntegrationTest;
 import com.pms.domain.AmountBasis;
+import com.pms.domain.Carrier;
+import com.pms.domain.CarrierRate;
 import com.pms.domain.MarketplaceAccount;
 import com.pms.domain.Order;
 import com.pms.domain.OrderLine;
+import com.pms.domain.OrderShipment;
 import com.pms.domain.OrderStatus;
+import com.pms.domain.ParcelStatus;
 import com.pms.domain.Platform;
+import com.pms.domain.PlatformCarrierCode;
 import com.pms.domain.Product;
 import com.pms.domain.Seller;
 import com.pms.domain.SellerDebt;
+import com.pms.domain.SellerShippingPayer;
+import com.pms.domain.ShipmentParcel;
 import com.pms.domain.StockLocation;
 import com.pms.domain.StockMovement;
 import com.pms.domain.StockMovementType;
@@ -19,17 +26,23 @@ import com.pms.fixture.MarketplaceAccountFixture;
 import com.pms.repository.MarketplaceAccountRepository;
 import com.pms.repository.OrderLineRepository;
 import com.pms.repository.OrderRepository;
+import com.pms.repository.OrderShipmentRepository;
+import com.pms.repository.PlatformCarrierCodeRepository;
 import com.pms.repository.ProductRepository;
 import com.pms.repository.SellerDebtRepository;
 import com.pms.repository.SellerRepository;
+import com.pms.repository.SellerShippingPayerRepository;
+import com.pms.repository.ShipmentParcelRepository;
 import com.pms.repository.StockMovementRepository;
 import com.pms.repository.TenantPurchaseSettingRepository;
 import com.pms.service.stock.LotLedgerService;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 
@@ -59,14 +72,27 @@ class SellerDebtControllerTest extends BaseIntegrationTest {
     @Autowired private SellerDebtRepository sellerDebtRepository;
     @Autowired private LotLedgerService lotLedgerService;
     @Autowired private TenantPurchaseSettingRepository tenantPurchaseSettingRepository;
+    @Autowired private OrderShipmentRepository orderShipmentRepository;
+    @Autowired private ShipmentParcelRepository shipmentParcelRepository;
+    @Autowired private PlatformCarrierCodeRepository platformCarrierCodeRepository;
+    @Autowired private SellerShippingPayerRepository sellerShippingPayerRepository;
 
     private Seller sellerA;
     private Seller sellerB;
+    private PlatformCarrierCode platformCode;
 
     @BeforeEach
     void seed() {
         sellerA = sellerRepository.save(Seller.builder().sellerName("A상사").businessRegistration("111-11-11111").build());
         sellerB = sellerRepository.save(Seller.builder().sellerName("B상사").businessRegistration("222-22-22222").build());
+    }
+
+    @AfterEach
+    void cleanUpShipping() {
+        if (platformCode != null) {
+            platformCarrierCodeRepository.delete(platformCode);
+        }
+        sellerShippingPayerRepository.deleteAll();
     }
 
     private String settleBody(Long payer, Long receiver, String amount) {
@@ -221,5 +247,45 @@ class SellerDebtControllerTest extends BaseIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[0].amount").value(1200))
                 .andExpect(jsonPath("$.data[0].canFillPrice").value(false));
+    }
+
+    /** FEATURE_2612_10 D1 · D10 · D12: a box packed by A while B pays A's shipping shows in the pair and the entries. */
+    @Test
+    void testShippingDebtAppearsInPairAndEntries() throws Exception {
+        sellerShippingPayerRepository.save(SellerShippingPayer.builder()
+                .seller(sellerA).startMonth(LocalDate.of(2026, 12, 1)).payerSeller(sellerB).build());
+        Carrier carrier = carrierRepository.save(Carrier.builder().name("CJ").isActive(true).build());
+        platformCode = platformCarrierCodeRepository.save(PlatformCarrierCode.builder()
+                .carrier(carrier).platform(Platform.COUPANG).deliveryCompanyCode("CJGLS").build());
+        carrierRateRepository.save(CarrierRate.builder().carrier(carrier).type("표준").cost(new BigDecimal("3000"))
+                .effectiveDate(LocalDate.of(2026, 12, 1)).isDefault(false).build());
+        MarketplaceAccount account = marketplaceAccountRepository.save(
+                MarketplaceAccountFixture.coupangCoreBuilder().seller(sellerA).build());
+        Order order = orderRepository.save(Order.builder().marketplaceAccount(account).platform(Platform.COUPANG)
+                .externalOrderId("ORD-S1").orderedAt(LocalDateTime.of(2026, 12, 4, 10, 0)).build());
+        OrderShipment shipment = orderShipmentRepository.save(OrderShipment.builder()
+                .order(order).externalShipmentId("B-S1").build());
+        shipmentParcelRepository.save(ShipmentParcel.builder()
+                .orderShipment(shipment).invoiceNumber("INV-S1").carrierCode("CJGLS").parcelSeq(1)
+                .status(ParcelStatus.PACKED).packedAt(LocalDateTime.of(2026, 12, 5, 1, 0))
+                .actualBoxCost(new BigDecimal("500")).build());
+
+        mockMvc.perform(get(PATH).header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].debtorId").value(sellerA.getId()))
+                .andExpect(jsonPath("$.data[0].balance").value(3800))
+                .andExpect(jsonPath("$.data[0].shippingUnknownCount").value(0));
+
+        mockMvc.perform(get(PATH + "/entries").param("sellerA", String.valueOf(sellerA.getId()))
+                        .param("sellerB", String.valueOf(sellerB.getId()))
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].kind").value("SHIPPING"))
+                .andExpect(jsonPath("$.data[0].month").value("2026-12"))
+                .andExpect(jsonPath("$.data[0].soloBoxCount").value(1))
+                .andExpect(jsonPath("$.data[0].boxes[0].deliveryCharge").value(3300))
+                .andExpect(jsonPath("$.data[0].boxes[0].boxCharge").value(500))
+                .andExpect(jsonPath("$.data[0].boxes[0].sellerCount").value(1))
+                .andExpect(jsonPath("$.data[0].boxes[0].orderNumbers[0]").value("ORD-S1"));
     }
 }
