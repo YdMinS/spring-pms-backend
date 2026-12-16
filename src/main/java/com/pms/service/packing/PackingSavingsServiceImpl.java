@@ -272,7 +272,8 @@ public class PackingSavingsServiceImpl implements PackingSavingsService {
         Map<Long, List<CarrierRate>> ratesByCarrier = carrierRateRepository.findAllWithCarrier().stream()
                 .collect(Collectors.groupingBy(rate -> rate.getCarrier().getId()));
         ratesByCarrier.values().forEach(list -> list.sort(
-                Comparator.comparing(CarrierRate::getEffectiveDate).reversed()
+                Comparator.comparing(CarrierRate::appliesFrom).reversed()
+                        .thenComparing(Comparator.comparing(CarrierRate::getEffectiveDate).reversed())
                         .thenComparing(Comparator.comparing(
                                 (CarrierRate rate) -> Boolean.TRUE.equals(rate.getIsDefault())).reversed())
                         .thenComparing(CarrierRate::getId)));
@@ -290,8 +291,8 @@ public class PackingSavingsServiceImpl implements PackingSavingsService {
         /**
          * 그 박스에 실제로 든 택배비 1건분. 체인이 끊기면 {@code null}.
          *
-         * <p>요율 행 = 그 택배사의 {@code effective_date <= packed_at} 인 것 중 <b>가장 최근 1건</b>
-         * (같은 날짜가 여럿이면 {@code is_default = true} → {@code id} 작은 순).
+         * <p>The rate row = the latest of the carrier's rows whose {@link CarrierRate#appliesFrom} is on or before the packed day (FEATURE_2612_10 R2)
+         * (ties: the later {@code effectiveDate} first (FEATURE_2612_10 D36), then {@code is_default = true}, then the smaller {@code id}).
          */
         BigDecimal costOf(ShipmentParcel parcel) {
             String platformCode = parcel.getCarrierCode();
@@ -307,7 +308,7 @@ public class PackingSavingsServiceImpl implements PackingSavingsService {
             }
             LocalDate on = packedAt.toLocalDate();
             return ratesByCarrier.getOrDefault(carrierId, List.of()).stream()
-                    .filter(rate -> !rate.getEffectiveDate().isAfter(on))
+                    .filter(rate -> !rate.appliesFrom().isAfter(on))
                     .findFirst()
                     .map(CarrierRate::getCost)
                     .orElse(null);

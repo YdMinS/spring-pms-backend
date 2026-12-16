@@ -6,6 +6,7 @@ import com.pms.dto.request.OptionCheckSuffixRequest;
 import com.pms.dto.request.UpdateSellerRequest;
 import com.pms.dto.response.SellerResponse;
 import com.pms.repository.SellerRepository;
+import com.pms.repository.SellerShippingPayerRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -17,6 +18,7 @@ import java.util.List;
 @RequiredArgsConstructor
 public class SellerServiceImpl {
     private final SellerRepository sellerRepository;
+    private final SellerShippingPayerRepository sellerShippingPayerRepository;
 
     @Transactional
     public SellerResponse createSeller(CreateSellerRequest request) {
@@ -89,6 +91,10 @@ public class SellerServiceImpl {
 
     @Transactional
     public void deleteSeller(Long id) {
+        // FEATURE_2612_10 R14: a seller in the 「배송비 대납」 history (as seller or payer) cannot be deleted.
+        if (sellerShippingPayerRepository.existsBySeller_IdOrPayerSeller_Id(id, id)) {
+            throw new IllegalArgumentException("배송비 대납 이력에 있는 판매자는 지울 수 없습니다");
+        }
         Seller seller = sellerRepository.findById(id)
             .orElseThrow(() -> new IllegalArgumentException("판매자를 찾을 수 없습니다: " + id));
         sellerRepository.delete(seller);

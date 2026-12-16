@@ -39,4 +39,7 @@ public class CarrierRateResponse {
 
     @Schema(description = "Whether this is the default carrier rate globally", example = "false")
     private Boolean isDefault;
+
+    @Schema(description = "그 달 전체에 적용", example = "false")
+    private Boolean wholeMonth;
 }

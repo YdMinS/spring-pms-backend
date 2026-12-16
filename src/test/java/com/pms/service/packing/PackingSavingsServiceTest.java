@@ -230,6 +230,30 @@ class PackingSavingsServiceTest {
         assertThat(summary.deliverySaving()).isEqualByComparingTo("2000.00");
     }
 
+    /** FEATURE_2612_10 R2: a whole-month rate dated after the packed day still applies from the 1st of its month. */
+    @Test
+    void testWholeMonthRateAppliesFromFirstDayOfMonth() {
+        MasterProductOption masterOption = masterOption(501L, "1박스");
+        ProductListingOption option = option(11L, masterOption);
+        OrderShipment shipment = shipment(200L, BigDecimal.ZERO);
+        OrderLine line = line(300L, shipment, option, 1);
+        ShipmentParcel parcel = parcel(400L, shipment, purchasedBox(), "3000.00", "500.00", "5000.00", "CJGLS");
+
+        givenParcels(parcel);
+        givenItems(item(1L, parcel, line, 1));
+        givenExpansions(expansion(line, 1));
+        givenRateBook(
+                rate(1L, "3500", LocalDate.of(2026, 5, 20), true),
+                CarrierRate.builder().id(2L).carrier(carrier).type("표준").cost(new BigDecimal("3000"))
+                        .effectiveDate(LocalDate.of(2026, 9, 25)).isDefault(false).wholeMonth(true).build());
+        givenCosts("500", "2500");
+
+        PackingSavingsSummary summary = service.summary(FROM, TO, null);
+
+        // 5000 - 3000; without the whole-month rule it would pick 3500 (1500.00).
+        assertThat(summary.deliverySaving()).isEqualByComparingTo("2000.00");
+    }
+
     // ── 4. 옵션별 배분 (S5 · S16) ────────────────────────────────────────────
 
     /** 🔴 옵션별 합계 == 전체. 반올림 잔돈은 가장 큰 몫(동점이면 옵션 id 작은 쪽)에 몰아준다(S5). */
