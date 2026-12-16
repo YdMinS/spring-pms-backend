@@ -43,6 +43,19 @@ public class CarrierRate extends BaseEntity {
     @Column(name = "is_default", nullable = false)
     private Boolean isDefault;
 
+    /** 「그 달 전체에 적용」 (FEATURE_2612_10 D7 · D14): the rate applies from the first day of the month of effectiveDate. */
+    @Column(name = "whole_month", nullable = false)
+    @Builder.Default
+    private boolean wholeMonth = false;
+
+    /**
+     * The day this rate starts to apply when picking a rate (FEATURE_2612_10 R2) — every rate lookup filters by this
+     * and sorts by this first; effectiveDate only breaks ties (D36).
+     */
+    public LocalDate appliesFrom() {
+        return wholeMonth ? effectiveDate.withDayOfMonth(1) : effectiveDate;
+    }
+
     /**
      * What the carrier is paid for one parcel: registered cost × (1 + VAT), rounded to the won (FEATURE_2611_35 D2 · D6).
      *

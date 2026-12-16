@@ -18,7 +18,8 @@ import java.util.stream.Collectors;
  * before a day.
  *
  * <p>This is the rate rule of {@code PackingSavingsServiceImpl.RateBook}, kept as a second copy because D2 leaves
- * packing savings untouched (FEATURE_2611_35 PLAN §5). Rates of one carrier are sorted by effective date descending,
+ * packing savings untouched (FEATURE_2611_35 PLAN §5).
+ * Rates of one carrier are sorted by {@link CarrierRate#appliesFrom} descending (FEATURE_2612_10 R2), then the later effective date first (D36),
  * then {@code is_default = true} first, then id — {@code is_default} only breaks ties, it does not filter.
  *
  * <p>❌ Do not look rates up per parcel — build this once per request with {@link #of}.
@@ -36,7 +37,8 @@ public record DeliveryChargeBook(Map<String, Long> carrierByPlatformCode,
         Map<Long, List<CarrierRate>> ratesByCarrier = rates.stream()
                 .collect(Collectors.groupingBy(rate -> rate.getCarrier().getId()));
         ratesByCarrier.values().forEach(list -> list.sort(
-                Comparator.comparing(CarrierRate::getEffectiveDate).reversed()
+                Comparator.comparing(CarrierRate::appliesFrom).reversed()
+                        .thenComparing(Comparator.comparing(CarrierRate::getEffectiveDate).reversed())
                         .thenComparing(Comparator.comparing(
                                 (CarrierRate rate) -> Boolean.TRUE.equals(rate.getIsDefault())).reversed())
                         .thenComparing(CarrierRate::getId)));
@@ -86,7 +88,7 @@ public record DeliveryChargeBook(Map<String, Long> carrierByPlatformCode,
             return Optional.empty();
         }
         return ratesByCarrier.getOrDefault(carrierId, List.of()).stream()
-                .filter(rate -> !rate.getEffectiveDate().isAfter(on))
+                .filter(rate -> !rate.appliesFrom().isAfter(on))
                 .findFirst();
     }
 

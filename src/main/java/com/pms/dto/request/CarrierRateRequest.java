@@ -39,4 +39,7 @@ public class CarrierRateRequest {
     @NotNull(message = "isDefault is required")
     @Schema(description = "Whether this is the default carrier rate", example = "false")
     private Boolean isDefault;
+
+    @Schema(description = "그 달 전체에 적용. 비우면 생성 시 false, 수정 시 기존 값 유지", example = "false")
+    private Boolean wholeMonth;
 }
