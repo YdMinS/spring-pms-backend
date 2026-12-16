@@ -22,7 +22,8 @@ import java.util.Objects;
  * {@link SellerShippingPayerService} implementation (FEATURE_2612_10 R13 · R18 · D37).
  *
  * <p>Every save and delete runs the D37 check ({@link #rejectIndirectPayer}) on the history as it would be after
- * the change — a chain (A pays for B, B has its own payer) or a mutual pair is refused with 400.
+ * the change — a chain (B pays for A while B has its own payer, or A has a payer while paying for another seller)
+ * or a mutual pair is refused with 400.
  */
 @Service
 @Transactional(readOnly = true)
