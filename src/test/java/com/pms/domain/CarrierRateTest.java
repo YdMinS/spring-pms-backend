@@ -29,4 +29,14 @@ class CarrierRateTest {
         assertThat(wholeMonth.appliesFrom()).isEqualTo(LocalDate.of(2026, 9, 1));
         assertThat(fromDay.appliesFrom()).isEqualTo(LocalDate.of(2026, 9, 5));
     }
+
+    /** FEATURE_2612_10 R5: a debtor share is rounded up to the won; one seller or fewer keeps the amount. */
+    @Test
+    void testDebtorShareRoundsUp() {
+        assertThat(CarrierRate.debtorShare(new BigDecimal("3301"), 3)).isEqualByComparingTo("1101");
+        assertThat(CarrierRate.debtorShare(new BigDecimal("3301"), 2)).isEqualByComparingTo("1651");
+        assertThat(CarrierRate.debtorShare(new BigDecimal("300"), 3)).isEqualByComparingTo("100");
+        assertThat(CarrierRate.debtorShare(new BigDecimal("3301"), 1)).isEqualByComparingTo("3301");
+        assertThat(CarrierRate.debtorShare(new BigDecimal("3301"), 0)).isEqualByComparingTo("3301");
+    }
 }

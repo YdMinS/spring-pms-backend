@@ -22,13 +22,14 @@ import java.util.Set;
  * <p><b>File</b>: {@code src/main/java/com/pms/service/packing/CombinedParcels.java}
  *
  * <p><b>Used by</b>: {@code PackingServiceImpl} (complete · box change) · {@code ShippingCostServiceImpl} (shipping
- * cost report) · {@code PackingSavingsServiceImpl} (packing savings).
+ * cost report) · {@code PackingSavingsServiceImpl} (packing savings) · {@code ShippingDebtCalculator} (shipping debts of 「사업자 간 채무」).
  *
  * <p>Examples:
  * <pre>{@code
  * ShipmentParcel carrier = CombinedParcels.costCarrier(group);
  * List<ShipmentParcel> box = CombinedParcels.packedTogether(parcel, sameInvoiceRows);
  * Set<Long> skipped = CombinedParcels.nonCarrierIds(parcels);
+ * List<List<ShipmentParcel>> boxes = CombinedParcels.boxes(parcels);
  * }</pre>
  *
  * <p>❌ Do not regroup parcels by invoice elsewhere.
@@ -118,6 +119,38 @@ public final class CombinedParcels {
                     .forEach(ids::add);
         }
         return ids;
+    }
+
+    /**
+     * The physical boxes among {@code parcels} (FEATURE_2612_10 R6): {@code PACKED} rows grouped by (invoice number,
+     * {@code packedAt}) — a {@code PACKED} row with either value {@code null} is a box of its own. Rows of a box are in
+     * id order; boxes are ordered by their smallest id.
+     *
+     * @param parcels rows to look at
+     * @return the boxes, empty when no row is {@code PACKED}
+     */
+    public static List<List<ShipmentParcel>> boxes(Collection<ShipmentParcel> parcels) {
+        Map<BoxKey, List<ShipmentParcel>> groups = new LinkedHashMap<>();
+        List<List<ShipmentParcel>> boxes = new ArrayList<>();
+        for (ShipmentParcel parcel : parcels) {
+            if (parcel.getStatus() != ParcelStatus.PACKED) {
+                continue;
+            }
+            if (parcel.getInvoiceNumber() == null || parcel.getPackedAt() == null) {
+                List<ShipmentParcel> alone = new ArrayList<>();
+                alone.add(parcel);
+                boxes.add(alone);
+                continue;
+            }
+            groups.computeIfAbsent(new BoxKey(parcel.getInvoiceNumber(), parcel.getPackedAt()), key -> {
+                List<ShipmentParcel> box = new ArrayList<>();
+                boxes.add(box);
+                return box;
+            }).add(parcel);
+        }
+        boxes.forEach(box -> box.sort(BY_ID));
+        boxes.sort(Comparator.comparing(box -> box.get(0).getId()));
+        return boxes;
     }
 
     private record BoxKey(String invoiceNumber, LocalDateTime packedAt) {

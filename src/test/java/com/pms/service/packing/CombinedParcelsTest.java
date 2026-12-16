@@ -55,4 +55,20 @@ class CombinedParcelsTest {
 
         assertThat(CombinedParcels.nonCarrierIds(List.of(p900, p901, p902, p903))).containsExactly(901L);
     }
+
+    /** FEATURE_2612_10 R6: PACKED rows grouped by (invoice, packedAt); boxes ordered by their smallest id. */
+    @Test
+    void testBoxesGroupByInvoiceAndPackedAt() {
+        ShipmentParcel p1 = packed(1L, bundle(501L, false), REAL_INVOICE, TEN);
+        ShipmentParcel p2 = packed(2L, bundle(502L, false), REAL_INVOICE, TEN);
+        ShipmentParcel p3 = packed(3L, bundle(503L, false), REAL_INVOICE, ELEVEN);
+        ShipmentParcel p4 = packed(4L, bundle(504L, false), REAL_INVOICE, TEN).toBuilder()
+                .status(ParcelStatus.PENDING).build();
+
+        List<List<Long>> ids = CombinedParcels.boxes(List.of(p1, p2, p3, p4)).stream()
+                .map(box -> box.stream().map(ShipmentParcel::getId).toList())
+                .toList();
+
+        assertThat(ids).containsExactly(List.of(1L, 2L), List.of(3L));
+    }
 }

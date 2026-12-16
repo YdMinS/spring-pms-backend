@@ -10,16 +10,19 @@ import java.util.List;
 /**
  * 「정산관리 > 사업자 간 채무」 (FEATURE_2610_19 D36 · D51 · D90 · D137 · D141 ~ D146).
  *
- * <p>The debts themselves are written by {@code LotLedgerService} only. This service reads them, records cash
+ * <p>The goods debts are written by {@code LotLedgerService} only; shipping debts are computed on every read by
+ * {@code ShippingDebtCalculator} and never stored (FEATURE_2612_10 D1). This service reads them, records cash
  * settlements and fills or fixes the unit price behind a 「미기입」 debt. It never looks at the stock link setting
  * (D148 ④).
  */
 public interface SellerDebtService {
 
-    /** Seller pairs with a balance or a 「미기입」 debt, largest balance first. */
+    /**
+     * Seller pairs with a balance, a 「미기입」 debt or a 「배송비 금액 모름」 share (FEATURE_2612_10 R10), largest balance first.
+     */
     List<SellerDebtPairView> pairs();
 
-    /** Every debt and settlement between two sellers, newest day first. */
+    /** Every debt, settlement and monthly 「배송비」 line (FEATURE_2612_10 R11) between two sellers, newest day first. */
     List<SellerDebtEntryView> entries(Long sellerAId, Long sellerBId);
 
     /** Records a cash settlement. Same seller twice → 400 · unknown seller → 404. */

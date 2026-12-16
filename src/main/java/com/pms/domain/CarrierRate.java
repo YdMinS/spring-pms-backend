@@ -59,10 +59,20 @@ public class CarrierRate extends BaseEntity {
     /**
      * What the carrier is paid for one parcel: registered cost × (1 + VAT), rounded to the won (FEATURE_2611_35 D2 · D6).
      *
-     * <p>Used only by the 「택배비 내역」 report — the price, margin, sales and packing-savings paths keep the registered
+     * <p>Used by the 「택배비 내역」 report and the shipping debts of 「사업자 간 채무」 (FEATURE_2612_10 R4) — the price, margin, sales and packing-savings paths keep the registered
      * cost (D2). Round each parcel, then add; never round a sum.
      */
     public static BigDecimal chargeWithVat(BigDecimal cost, BigDecimal vatRate) {
         return cost.multiply(BigDecimal.ONE.add(vatRate)).setScale(0, RoundingMode.HALF_UP);
+    }
+
+    /**
+     * The share a debtor owes of one combined box (FEATURE_2612_10 D24 · D26 · D30 · D34): the amount ÷ the sellers of the box, rounded up to the won.
+     */
+    public static BigDecimal debtorShare(BigDecimal amount, int sellerCount) {
+        if (sellerCount <= 1) {
+            return amount;
+        }
+        return amount.divide(BigDecimal.valueOf(sellerCount), 0, RoundingMode.CEILING);
     }
 }

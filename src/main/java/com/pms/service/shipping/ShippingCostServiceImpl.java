@@ -16,7 +16,6 @@ import com.pms.dto.response.ShippingCostUnknownRow;
 import com.pms.repository.CarrierRateRepository;
 import com.pms.repository.PlatformCarrierCodeRepository;
 import com.pms.repository.ShipmentParcelRepository;
-import com.pms.service.CarrierCodeService;
 import com.pms.service.CarrierOption;
 import com.pms.service.coupang.SyncWindow;
 import com.pms.service.packing.CombinedParcels;
@@ -64,18 +63,18 @@ public class ShippingCostServiceImpl implements ShippingCostService {
     private final ShipmentParcelRepository shipmentParcelRepository;
     private final CarrierRateRepository carrierRateRepository;
     private final PlatformCarrierCodeRepository platformCarrierCodeRepository;
-    private final CarrierCodeService carrierCodeService;
+    private final CarrierNameLookup carrierNameLookup;
     private final ShippingCostSettingService shippingCostSettingService;
 
     public ShippingCostServiceImpl(ShipmentParcelRepository shipmentParcelRepository,
                                    CarrierRateRepository carrierRateRepository,
                                    PlatformCarrierCodeRepository platformCarrierCodeRepository,
-                                   CarrierCodeService carrierCodeService,
+                                   CarrierNameLookup carrierNameLookup,
                                    ShippingCostSettingService shippingCostSettingService) {
         this.shipmentParcelRepository = shipmentParcelRepository;
         this.carrierRateRepository = carrierRateRepository;
         this.platformCarrierCodeRepository = platformCarrierCodeRepository;
-        this.carrierCodeService = carrierCodeService;
+        this.carrierNameLookup = carrierNameLookup;
         this.shippingCostSettingService = shippingCostSettingService;
     }
 
@@ -208,7 +207,7 @@ public class ShippingCostServiceImpl implements ShippingCostService {
             if (reason == null) {
                 continue;
             }
-            String carrierName = carrierName(parcel, order.getPlatform(), optionsByPlatform);
+            String carrierName = carrierNameLookup.nameOf(parcel, order.getPlatform(), optionsByPlatform);
             String carrierLabel = carrierName != null ? carrierName : parcel.getCarrierCode();
             result.add(new ShippingCostUnknownRow(parcel.getId(), day.toString(),
                     account.getSeller().getSellerName(), order.getPlatform().name(), account.getAccountAlias(),
@@ -218,26 +217,6 @@ public class ShippingCostServiceImpl implements ShippingCostService {
         result.sort(Comparator.comparing(ShippingCostUnknownRow::packedDate)
                 .thenComparing(ShippingCostUnknownRow::parcelId));
         return result;
-    }
-
-    /**
-     * The carrier name of a list row (FEATURE_2612_01 R7): the parcel's own name, else the name of its code among the
-     * platform's carrier options (read once per platform per request), else null.
-     */
-    private String carrierName(ShipmentParcel parcel, Platform platform,
-                               Map<Platform, List<CarrierOption>> optionsByPlatform) {
-        if (parcel.getCarrierName() != null && !parcel.getCarrierName().isBlank()) {
-            return parcel.getCarrierName();
-        }
-        String code = parcel.getCarrierCode();
-        if (code == null || platform == null) {
-            return null;
-        }
-        return optionsByPlatform.computeIfAbsent(platform, carrierCodeService::findOptions).stream()
-                .filter(option -> option.deliveryCompanyCode().equals(code))
-                .findFirst()
-                .map(CarrierOption::carrierName)
-                .orElse(null);
     }
 
     private Period period(LocalDate from, LocalDate to) {
