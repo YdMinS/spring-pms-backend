@@ -2,12 +2,9 @@ package com.pms.controller;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.pms.common.BaseIntegrationTest;
-import com.pms.domain.ClaimStatus;
-import com.pms.domain.ClaimType;
 import com.pms.domain.CostBasis;
 import com.pms.domain.MarketplaceAccount;
 import com.pms.domain.Order;
-import com.pms.domain.OrderClaim;
 import com.pms.domain.OrderLine;
 import com.pms.domain.OrderStatus;
 import com.pms.domain.Platform;
@@ -22,7 +19,6 @@ import com.pms.domain.StockReason;
 import com.pms.domain.TenantPurchaseSetting;
 import com.pms.fixture.MarketplaceAccountFixture;
 import com.pms.repository.MarketplaceAccountRepository;
-import com.pms.repository.OrderClaimRepository;
 import com.pms.repository.OrderLineRepository;
 import com.pms.repository.OrderRepository;
 import com.pms.repository.ProductRepository;
@@ -31,7 +27,6 @@ import com.pms.repository.PurchaseRecordRepository;
 import com.pms.repository.SellerRepository;
 import com.pms.repository.StockMovementRepository;
 import com.pms.repository.TenantPurchaseSettingRepository;
-import com.pms.service.masterstock.MasterUnitStockAdjuster;
 import com.pms.service.stock.LotLedgerService;
 import com.pms.service.stock.OrderLineExpander;
 import org.junit.jupiter.api.BeforeEach;
@@ -45,7 +40,6 @@ import org.springframework.test.web.servlet.ResultActions;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
-import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -54,13 +48,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
-import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyLong;
-import static org.mockito.ArgumentMatchers.argThat;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
-import static org.mockito.Mockito.times;
-import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -70,8 +58,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * FEATURE_2612_06: correction rows of 「일별 입출고 내역」 (D3 · D5 · D9 · D10 · D12 · D22 · D23 · D40 · D44 · R3 ~ R6 · R9 ·
  * R10 · R11 · R14 · R21) and their new daily columns, on the real schema plus ADMIN authority (401/403). The order
- * lines expand through a mocked {@link OrderLineExpander} (one product, the order quantity); the master unit stock is
- * a mocked {@link MasterUnitStockAdjuster}.
+ * lines expand through a mocked {@link OrderLineExpander} (one product, the order quantity).
  */
 class StockCorrectionControllerTest extends BaseIntegrationTest {
 
@@ -85,12 +72,10 @@ class StockCorrectionControllerTest extends BaseIntegrationTest {
     @Autowired private MarketplaceAccountRepository marketplaceAccountRepository;
     @Autowired private OrderRepository orderRepository;
     @Autowired private OrderLineRepository orderLineRepository;
-    @Autowired private OrderClaimRepository orderClaimRepository;
     @Autowired private PurchaseRecordRepository purchaseRecordRepository;
     @Autowired private PurchaseReceiptRepository purchaseReceiptRepository;
     @Autowired private LotLedgerService lotLedgerService;
     @MockBean private OrderLineExpander orderLineExpander;
-    @MockBean private MasterUnitStockAdjuster masterUnitStockAdjuster;
 
     private Seller sellerA;
     private Seller sellerB;
@@ -293,32 +278,6 @@ class StockCorrectionControllerTest extends BaseIntegrationTest {
 
         correct(opening.getId(), 4).andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value("금액이 있는 입고는 「입고 정보 수정」 창에서 정정합니다."));
-    }
-
-    /** D23 · R11: an exchange shipment correction moves the master unit stock; an order outbound one does not. */
-    @Test
-    void testExchangeShipCorrectionMovesUnitStockOrderOutboundDoesNot() throws Exception {
-        lot(StockMovementType.STOCK_IN, StockReason.OPENING, sellerA, 5, DAY_3.minusDays(1));
-        OrderLine line1 = orderLine(accountA, "ORD-2612-X", 1);
-        LocalDateTime at = DAY_3.atTime(10, 0);
-        OrderClaim claim = orderClaimRepository.save(OrderClaim.builder()
-                .marketplaceAccount(accountA).platform(Platform.COUPANG).claimType(ClaimType.EXCHANGE)
-                .externalClaimId("X-1").externalOrderId(line1.getOrder().getExternalOrderId()).externalItemId("vi-1")
-                .orderLine(line1).orderItemMatchAttempts(0).quantity(1).status(ClaimStatus.RECEIVED)
-                .platformStatus("RU").receivedAt(at).syncedAt(at).build());
-        StockMovement exchange = stockMovementRepository.save(StockMovement.builder().product(product).seller(sellerA)
-                .movementType(StockMovementType.DISPOSAL).reason(StockReason.EXCHANGE_SHIP)
-                .location(StockLocation.OWN).quantity(-1).orderClaim(claim).movedOn(DAY_3).createdBy(ADMIN_EMAIL)
-                .build());
-        StockMovement out = emptyOut(orderLine(accountA, "ORD-2612-O", 2), sellerA, 2, DAY_3);
-        lotLedgerService.rebuild(product.getId());
-
-        correct(exchange.getId(), 2).andExpect(status().isOk());
-        correct(out.getId(), 3).andExpect(status().isOk());
-
-        verify(masterUnitStockAdjuster, times(1)).onClaimStockRecorded(
-                argThat(l -> l != null && l.getId().equals(line1.getId())), eq(product.getId()), eq(-1));
-        verify(masterUnitStockAdjuster, times(1)).onClaimStockRecorded(any(), anyLong(), anyInt());
     }
 
     /** D12 · D22 · R14: an old adjust − is tied to a lot of its seller and shows under that lot. */

@@ -9,6 +9,7 @@ import com.pms.repository.GeneratedProductDataRepository;
 import com.pms.repository.MasterProductRepository;
 import com.pms.repository.ProductListingRepository;
 import com.pms.service.ListingAssetService;
+import com.pms.service.masterstock.NewChannelOptionStock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -47,6 +48,7 @@ class MasterPropagationServiceTest {
     @Mock private GeneratedProductDataRepository generatedProductDataRepository;
     @Mock private ListingAssetService listingAssetService;
     @Mock private MasterOptionChannelSync masterOptionChannelSync;
+    @Mock private NewChannelOptionStock newChannelOptionStock;
     @InjectMocks private MasterPropagationServiceImpl service;
 
     private static final Long MASTER_ID = 10L;
@@ -164,5 +166,26 @@ class MasterPropagationServiceTest {
         order.verify(listingAssetService).regenerateAssets(cell);
         verify(masterOptionChannelSync, never()).onOptionCreated(any(), any());
         verify(masterOptionChannelSync, never()).onOptionRemoved(any(), any());
+    }
+
+    /** FEATURE_2612_13 / D81 · R17: the structure sync is wrapped by before → after, ahead of the asset regeneration. */
+    @Test
+    void propagateOne_wrapsStructureSyncWithNewOptionStock() {
+        MasterProduct master = MasterProduct.builder().id(MASTER_ID).name("마스터").build();
+        ProductListing cell = ProductListing.builder().id(1L).platform(Platform.COUPANG).name("셀")
+                .platformProductId("SP-1").masterProduct(master).build();
+        given(productListingRepository.findByMasterProductId(MASTER_ID)).willReturn(List.of(cell));
+        hasGenerated(1L);
+        NewChannelOptionStock.Baseline baseline = new NewChannelOptionStock.Baseline(MASTER_ID, true, false,
+                java.util.Set.of(), java.util.Map.of());
+        given(newChannelOptionStock.before(MASTER_ID)).willReturn(baseline);
+
+        service.propagate(MASTER_ID);
+
+        InOrder order = inOrder(newChannelOptionStock, masterOptionChannelSync, listingAssetService);
+        order.verify(newChannelOptionStock).before(MASTER_ID);
+        order.verify(masterOptionChannelSync).syncStructure(cell);
+        order.verify(newChannelOptionStock).after(baseline, List.of());
+        order.verify(listingAssetService).regenerateAssets(cell);
     }
 }

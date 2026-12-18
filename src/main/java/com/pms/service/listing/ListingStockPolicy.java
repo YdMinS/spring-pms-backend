@@ -38,10 +38,13 @@ public final class ListingStockPolicy {
     }
 
     /**
-     * Value actually pushed to the market = channel override ?? master default ?? {@link #DEFAULT_STOCK_QUANTITY}.
+     * Value actually pushed to the market = 0 while the channel option is paused (FEATURE_2612_13 / D62), else channel override ?? master default ?? {@link #DEFAULT_STOCK_QUANTITY}.
      * Both arguments may be null. ⚠️ 0 is a real value (sold out), never treated as "unset".
      */
     public static int resolve(ProductListingOption channel, MasterProductOption master) {
+        if (channel != null && channel.getSalePause() != null) {
+            return 0;
+        }
         if (channel != null && channel.getStockQuantity() != null) {
             return channel.getStockQuantity();
         }

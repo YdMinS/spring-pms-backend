@@ -47,6 +47,8 @@ import com.pms.repository.MasterProductOptionRepository;
 import com.pms.repository.MasterProductRepository;
 import com.pms.repository.PackageRepository;
 import com.pms.repository.ProductListingOptionRepository;
+import com.pms.service.masterstock.NewChannelOptionStock;
+import com.pms.service.masterstock.SalePauseWriter;
 import com.pms.service.listing.CellBomResolver;
 import com.pms.repository.ProductListingRepository;
 import com.pms.repository.ProductRepository;
@@ -133,6 +135,9 @@ class MasterProductServiceTest {
     @Mock private com.pms.service.masterstock.MasterStockRecalculator masterStockRecalculator;
     @Mock private com.pms.service.masterstock.MasterShortageReader masterShortageReader;
     @Mock private com.pms.repository.MasterUnitShortageRepository masterUnitShortageRepository;
+    // FEATURE_2612_13: sale pauses (D78) and the stock of new channel options (D81).
+    @Mock private SalePauseWriter salePauseWriter;
+    @Mock private NewChannelOptionStock newChannelOptionStock;
     @InjectMocks private MasterProductServiceImpl service;
 
     @org.junit.jupiter.api.BeforeEach
@@ -2837,7 +2842,7 @@ class MasterProductServiceTest {
         given(componentRepository.findByMasterProductId(1L))
                 .willReturn(List.of(component(master, product(1L, "상품1"))));
         given(productRepository.findAllById(any())).willReturn(List.of(product(1L, "상품1")));
-        given(masterStockRecalculator.unitsByProduct(1L)).willReturn(Map.of(1L, 4));
+        given(masterStockRecalculator.masterOptionStock(1L, Map.of(1L, 2))).willReturn(2);
 
         service.updateOption(1L, 10L, stockRequest(30));
 
@@ -2847,7 +2852,7 @@ class MasterProductServiceTest {
     }
 
     @Test
-    void testUpdateCompositionCarriesUnitStock() {
+    void testUpdateCompositionAlwaysToAlwaysTouchesNothing() {
         MasterProduct master = MasterProduct.builder().id(1L).name("마스터A").active(true).build();
         given(masterProductRepository.findScopedById(1L)).willReturn(Optional.of(master));
         given(productRepository.findAllById(any()))
@@ -2855,19 +2860,16 @@ class MasterProductServiceTest {
         given(optionRepository.save(any())).willAnswer(inv -> inv.getArgument(0));
         given(masterStockRecalculator.lockComponents(1L))
                 .willReturn(List.of(component(master, product(1L, "상품1"))));
-        given(masterStockRecalculator.unitsByProduct(1L)).willReturn(Map.of(1L, 7));
+        given(masterStockRecalculator.refreshStockMode(1L)).willReturn(com.pms.domain.MasterStockMode.ALWAYS_STOCKED);
 
         service.updateComposition(1L, MasterCompositionRequest.builder()
                 .componentProductIds(List.of(1L, 2L))
                 .options(List.of(spec(null, "A", item(1L, 1), item(2L, 1))))
                 .build());
 
-        ArgumentCaptor<MasterProductComponent> components = ArgumentCaptor.forClass(MasterProductComponent.class);
-        verify(componentRepository, times(2)).save(components.capture());
-        Map<Long, Integer> unitByProduct = new java.util.HashMap<>();
-        components.getAllValues().forEach(c -> unitByProduct.put(c.getProduct().getId(), c.getUnitStock()));
-        assertThat(unitByProduct).containsEntry(1L, 7).containsEntry(2L, null);
-        verify(masterStockRecalculator, never()).recalculate(any());
+        verify(salePauseWriter, never()).clearMaster(any(), any());
+        verify(masterStockRecalculator, never()).clearOptionStocks(any());
+        verify(masterStockRecalculator, never()).writeOptionStocks(any());
     }
 
     /** ACTUAL master 1 with components 10 (4 units) · 20 (2 units); one shortage row of product 20. */
@@ -2879,7 +2881,6 @@ class MasterProductServiceTest {
         given(optionRepository.save(any())).willAnswer(inv -> inv.getArgument(0));
         given(masterStockRecalculator.lockComponents(1L)).willReturn(List.of(
                 component(master, product(10L, "상품10")), component(master, product(20L, "상품20"))));
-        given(masterStockRecalculator.unitsByProduct(1L)).willReturn(Map.of(10L, 4, 20L, 2));
         com.pms.domain.MasterUnitShortage shortage = com.pms.domain.MasterUnitShortage.builder()
                 .id(900L).product(product(20L, "상품20")).shortUnits(1).build();
         given(masterShortageReader.rowsOfMaster(1L, java.util.Set.of(20L))).willReturn(List.of(shortage));
@@ -2894,31 +2895,98 @@ class MasterProductServiceTest {
     }
 
     @Test
-    void testUpdateCompositionGivesNewProductZeroInActual() {
+    void testUpdateCompositionClearsPausesAndRecomputes() {
         com.pms.domain.MasterUnitShortage shortage = givenActualCompositionChange();
+        given(masterStockRecalculator.refreshStockMode(1L)).willReturn(com.pms.domain.MasterStockMode.ACTUAL);
 
         service.updateComposition(1L, actualCompositionRequest());
 
-        ArgumentCaptor<MasterProductComponent> components = ArgumentCaptor.forClass(MasterProductComponent.class);
-        verify(componentRepository, times(2)).save(components.capture());
-        Map<Long, Integer> unitByProduct = new java.util.HashMap<>();
-        components.getAllValues().forEach(c -> unitByProduct.put(c.getProduct().getId(), c.getUnitStock()));
-        assertThat(unitByProduct).containsEntry(10L, 4).containsEntry(30L, 0).doesNotContainKey(20L);
         verify(masterUnitShortageRepository).deleteAll(List.of(shortage));
-        verify(masterStockRecalculator).recalculate(1L);
-        verify(masterStockRecalculator).pushAfterCommit(any());
+        verify(salePauseWriter, times(1)).clearMaster(1L, java.util.EnumSet.allOf(com.pms.domain.SalePause.class));
+        verify(masterStockRecalculator, times(1)).writeOptionStocks(1L);
+        verify(masterStockRecalculator, times(1)).pushAfterCommit(any());
     }
 
     @Test
-    void testUpdateCompositionLocksBeforeReadingUnits() {
+    void testUpdateCompositionToAlwaysClearsNumbers() {
         givenActualCompositionChange();
+        given(masterStockRecalculator.refreshStockMode(1L)).willReturn(com.pms.domain.MasterStockMode.ALWAYS_STOCKED);
+
+        service.updateComposition(1L, actualCompositionRequest());
+
+        verify(masterStockRecalculator, times(1)).clearOptionStocks(1L);
+        verify(masterStockRecalculator, never()).writeOptionStocks(any());
+    }
+
+    @Test
+    void testUpdateCompositionLocksBeforeRefreshingMode() {
+        givenActualCompositionChange();
+        given(masterStockRecalculator.refreshStockMode(1L)).willReturn(com.pms.domain.MasterStockMode.ACTUAL);
 
         service.updateComposition(1L, actualCompositionRequest());
 
         org.mockito.InOrder order = org.mockito.Mockito.inOrder(masterStockRecalculator);
         order.verify(masterStockRecalculator).lockComponents(1L);
-        // persistOption reads the unit stock again for the new option, after the composition is rewritten.
-        order.verify(masterStockRecalculator, org.mockito.Mockito.atLeastOnce()).unitsByProduct(1L);
+        order.verify(masterStockRecalculator).refreshStockMode(1L);
+    }
+
+    @Test
+    void testUpdateMasterProductComponentsClearsPauses() {
+        MasterProduct master = MasterProduct.builder().id(1L).name("마스터A").active(true)
+                .stockMode(com.pms.domain.MasterStockMode.ACTUAL).build();
+        given(masterProductRepository.findScopedById(1L)).willReturn(Optional.of(master));
+        given(masterProductRepository.save(any())).willReturn(master);
+        given(productRepository.findAllById(any()))
+                .willReturn(List.of(product(1L, "상품1"), product(2L, "상품2")));
+        MasterProductOption option = MasterProductOption.builder().id(10L).masterProduct(master).name("기존").build();
+        given(optionRepository.findByMasterProductId(1L)).willReturn(List.of(option));
+        given(optionItemRepository.findByOptionIdIn(any())).willReturn(List.of(
+                MasterProductOptionItem.builder().option(option).product(product(1L, "상품1")).quantity(1).build(),
+                MasterProductOptionItem.builder().option(option).product(product(2L, "상품2")).quantity(1).build()));
+        given(masterStockRecalculator.refreshStockMode(1L)).willReturn(com.pms.domain.MasterStockMode.ACTUAL);
+
+        service.updateMasterProduct(1L, MasterProductUpdateRequest.builder()
+                .componentProductIds(List.of(1L, 2L)).build());
+
+        verify(salePauseWriter, times(1)).clearMaster(1L, java.util.EnumSet.allOf(com.pms.domain.SalePause.class));
+    }
+
+    @Test
+    void updateMasterProduct_doesNotPropagateInsideTheSave() {
+        MasterProduct master = MasterProduct.builder().id(1L).name("마스터A").active(true).build();
+        given(masterProductRepository.findScopedById(1L)).willReturn(Optional.of(master));
+        given(masterProductRepository.save(any())).willReturn(master);
+
+        service.updateMasterProduct(1L, MasterProductUpdateRequest.builder().name("마스터B").build());
+
+        verify(masterPropagationService, never()).propagate(any());
+    }
+
+    @Test
+    void testCreateOptionWrapsPropagationWithNewOptionStock() {
+        MasterProduct master = MasterProduct.builder().id(1L).name("마스터A").active(true).build();
+        given(masterProductRepository.findScopedById(1L)).willReturn(Optional.of(master));
+        given(componentRepository.findByMasterProductId(1L))
+                .willReturn(List.of(component(master, product(1L, "상품1"))));
+        given(productRepository.findAllById(any())).willReturn(List.of(product(1L, "상품1")));
+        given(optionRepository.findByMasterProductId(1L)).willReturn(List.of());
+        given(optionRepository.save(any())).willAnswer(inv ->
+                ((MasterProductOption) inv.getArgument(0)).toBuilder().id(10L).build());
+        given(productListingRepository.findByMasterProductIdIn(List.of(1L))).willReturn(List.of());
+        NewChannelOptionStock.Baseline baseline =
+                new NewChannelOptionStock.Baseline(1L, true, false, java.util.Set.of(), Map.of());
+        given(newChannelOptionStock.before(1L)).willReturn(baseline);
+
+        service.createOption(1L, MasterOptionRequest.builder()
+                .name("2세트").items(List.of(item(1L, 2))).build());
+
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(newChannelOptionStock, optionRepository,
+                masterOptionChannelSync, masterStockRecalculator);
+        order.verify(newChannelOptionStock).before(1L);
+        order.verify(optionRepository).save(any());
+        order.verify(masterOptionChannelSync).onOptionCreated(eq(1L), any());
+        order.verify(newChannelOptionStock).after(baseline, List.of());
+        order.verify(masterStockRecalculator).writeStockState(1L);
     }
 
     @Test

@@ -42,6 +42,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.boot.test.mock.mockito.SpyBean;
+import com.pms.service.MasterProductService;
+import com.pms.service.listing.MasterPropagationService;
 import org.springframework.http.MediaType;
 
 import java.math.BigDecimal;
@@ -50,6 +53,11 @@ import java.util.Collections;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
@@ -86,6 +94,10 @@ class MasterProductControllerTest extends BaseIntegrationTest {
 
     // Mocked so category-meta's adapter makes no live Coupang call; unstubbed returns null → empty schema (200).
     @MockBean private CoupangApiClient coupangApiClient;
+
+    // FEATURE_2612_13 / D84: spies record that the propagation runs after the service returned.
+    @SpyBean private MasterProductService masterProductService;
+    @SpyBean private MasterPropagationService masterPropagationService;
 
     private static final String PATH = "/api/admin/master-products";
     private Long masterId;
@@ -708,6 +720,30 @@ class MasterProductControllerTest extends BaseIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("SUCCESS"))
                 .andExpect(jsonPath("$.data.components.length()").value(2));
+    }
+
+    /** FEATURE_2612_13 / D84: the controller propagates only after the service (and its transaction) returned. */
+    @Test
+    void update_propagatesAfterTheServiceReturns() throws Exception {
+        java.util.concurrent.atomic.AtomicBoolean serviceReturned = new java.util.concurrent.atomic.AtomicBoolean(false);
+        java.util.concurrent.atomic.AtomicBoolean recorded = new java.util.concurrent.atomic.AtomicBoolean(false);
+        doAnswer(inv -> {
+            Object r = inv.callRealMethod();
+            serviceReturned.set(true);
+            return r;
+        }).when(masterProductService).updateMasterProduct(eq(masterId), any());
+        doAnswer(inv -> {
+            recorded.set(serviceReturned.get());
+            return inv.callRealMethod();
+        }).when(masterPropagationService).propagate(masterId);
+
+        mockMvc.perform(patch(PATH + "/" + masterId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"바뀐 이름\"}"))
+                .andExpect(status().isOk());
+
+        verify(masterPropagationService, times(1)).propagate(masterId);
+        assertThat(recorded.get()).isTrue();
     }
 
     // ------------------------------------------------------------- standard category (single, 44)

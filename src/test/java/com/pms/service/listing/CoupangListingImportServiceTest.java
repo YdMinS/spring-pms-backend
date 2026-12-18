@@ -44,7 +44,11 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.Optional;
+
+import com.pms.service.masterstock.NewChannelOptionStock;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -86,6 +90,7 @@ class CoupangListingImportServiceTest {
     @Mock private ListingMarketSyncService listingMarketSyncService;
     @Mock private ListingMarketValueService listingMarketValueService;
     @Mock private com.pms.service.masterstock.MasterStockRecalculator masterStockRecalculator;
+    @Mock private NewChannelOptionStock newChannelOptionStock;
     @Mock private ListingChannel channel;
     @InjectMocks private CoupangListingImportServiceImpl service;
 
@@ -434,13 +439,17 @@ class CoupangListingImportServiceTest {
                 MasterProductOptionItem.builder().option(existing).product(product(PRODUCT_A)).quantity(6).build(),
                 MasterProductOptionItem.builder().option(existing).product(product(PRODUCT_B)).quantity(1).build()));
         givenSavesReturnIds();
+        NewChannelOptionStock.Baseline baseline =
+                new NewChannelOptionStock.Baseline(MASTER_ID, true, false, Set.of(), Map.of());
+        given(newChannelOptionStock.before(MASTER_ID)).willReturn(baseline);
 
         service.importListing(MASTER_ID, importRequest(spec("6입", "8123", 6, 1)));
 
         ArgumentCaptor<ProductListingOption> captor = ArgumentCaptor.forClass(ProductListingOption.class);
         verify(productListingOptionRepository).save(captor.capture());
         assertThat(captor.getValue().getStockQuantity()).isNull();
-        verify(masterStockRecalculator).writeOptionStocks(MASTER_ID);
+        verify(masterStockRecalculator, never()).writeOptionStocks(any());
+        verify(newChannelOptionStock).after(baseline, Set.of());
     }
 
     @Test
@@ -703,6 +712,29 @@ class CoupangListingImportServiceTest {
         assertThat(leftover.getId()).isEqualTo(72L);
         assertThat(leftover.getActive()).isFalse();
         // 🔴 BOM 은 재사용 옵션 것만 지운다 — 잔여 옵션(72)의 구성은 그대로 남아야 한다(D6-1).
+    }
+
+    /** FEATURE_2612_13 / D82: a reused option is passed as kept — it keeps its pause. */
+    @Test
+    void testImportPassesReusedOptionIdsAsKept() {
+        ProductListing detached = existingCell(41L, null, SELLER_ID);
+        ProductListingOption keptOption = existingOption(71L, detached, "6입", "8123");
+        ProductListingOption goneOption = existingOption(72L, detached, "12입", "8124");
+        givenImportReadyWithExistingCell(detached, List.of(keptOption, goneOption));
+        NewChannelOptionStock.Baseline baseline =
+                new NewChannelOptionStock.Baseline(MASTER_ID, true, false, Set.of(), Map.of());
+        given(newChannelOptionStock.before(MASTER_ID)).willReturn(baseline);
+
+        service.importListing(MASTER_ID, importRequest(spec("6입", "8123", 6, 1)));
+
+        verify(newChannelOptionStock, times(1)).after(baseline, Set.of(71L));
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(newChannelOptionStock, masterProductOptionRepository,
+                productListingRepository);
+        order.verify(newChannelOptionStock).before(MASTER_ID);
+        order.verify(masterProductOptionRepository).findByMasterProductId(MASTER_ID);
+        order.verify(productListingRepository).save(any());
+        order.verify(newChannelOptionStock).after(any(), any());
+        verify(masterProductOptionRepository, never()).save(any());
     }
 
     @Test

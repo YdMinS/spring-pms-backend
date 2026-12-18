@@ -13,7 +13,6 @@ import com.pms.repository.PurchaseRecordRepository;
 import com.pms.repository.StockAllocationRepository;
 import com.pms.repository.StockMovementRepository;
 import com.pms.service.PurchaseSettingService;
-import com.pms.service.masterstock.MasterUnitStockAdjuster;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -44,7 +43,6 @@ public class StockCorrectionServiceImpl implements StockCorrectionService {
     private final LotLedgerService lotLedgerService;
     private final StockLedgerService stockLedgerService;
     private final StockDateEditService stockDateEditService;
-    private final MasterUnitStockAdjuster masterUnitStockAdjuster;
     private final PurchaseSettingService purchaseSettingService;
     private final StockAllocationRepository stockAllocationRepository;
 
@@ -111,13 +109,6 @@ public class StockCorrectionServiceImpl implements StockCorrectionService {
         Long productId = row.getProduct().getId();
         stockMovementRepository.flush();
         lotLedgerService.rebuild(productId);                                                 // D25
-        // R11 · D23: a return intake or an exchange shipment moves the claim line's master unit stock; an order
-        // outbound does not.
-        if (row.getOrderClaim() != null && (row.getMovementType() == StockMovementType.RETURN_IN
-                || (row.getMovementType() == StockMovementType.DISPOSAL
-                && row.getReason() == StockReason.EXCHANGE_SHIP))) {
-            masterUnitStockAdjuster.onClaimStockRecorded(row.getOrderClaim().getOrderLine(), productId, delta);
-        }
         return new Corrected(before, after);
     }
 

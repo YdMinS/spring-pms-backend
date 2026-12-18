@@ -12,11 +12,9 @@ import org.hibernate.annotations.TenantId;
  * its master), so a merge or a master delete that moves the line also moves the shortage. Read through
  * {@code MasterShortageReader} (shipped lines are filtered by {@code MasterShortageReader.isShipped}).</p>
  *
- * <p>No {@code BaseEntity} — a derived row, rewritten by the stock adjuster.</p>
+ * <p>No {@code BaseEntity} — a derived row, rewritten by {@code ProductStockSync}.</p>
  *
- * <p>❌ Do not save or delete these rows from any other class. The only writers are the order/ledger adjuster
- * ({@code MasterUnitStockAdjuster}), the composition-change delete in {@code MasterProductServiceImpl}
- * (D55) and the product merge {@code MasterUnitShortageRepository.reassignProduct} (D54).</p>
+ * <p>❌ Do not save or delete these rows from any other class. The only writers are {@code ProductStockSync} (FEATURE_2612_13 / R8), the turn-off delete in {@code ProductActualStockServiceImpl} (R10), the composition-change delete in {@code MasterProductServiceImpl} (D55) and the product merge {@code MasterUnitShortageRepository.reassignProduct} (D54).</p>
  */
 @Entity
 @Table(name = "master_unit_shortage",

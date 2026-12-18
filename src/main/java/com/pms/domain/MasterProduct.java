@@ -154,7 +154,7 @@ public class MasterProduct extends BaseEntity {
 
     /**
      * How this master's stock is kept (FEATURE_2612_03 / D16 · D17). ALWAYS_STOCKED = option stock left empty and
-     * sent as 9999 unless sold out; ACTUAL = option stock computed from the components' unit stock (D26).
+     * sent as 9999 unless sold out; ACTUAL = at least one component product keeps an actual stock; option stock is computed from the product stocks (FEATURE_2612_13 / D10 · D28 · D77).
      * Existing masters start as ALWAYS_STOCKED (D23, changeset 137). VARCHAR, not boolean → no MySQL BIT trap.
      */
     @Enumerated(EnumType.STRING)
