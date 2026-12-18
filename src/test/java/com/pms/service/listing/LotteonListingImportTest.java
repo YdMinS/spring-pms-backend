@@ -1,5 +1,6 @@
 package com.pms.service.listing;
 
+import com.pms.service.masterstock.NewChannelOptionStock;
 import com.pms.domain.Category;
 import com.pms.domain.ListingStatus;
 import com.pms.domain.MarketplaceAccount;
@@ -69,6 +70,7 @@ class LotteonListingImportTest {
     @Mock private ListingMarketSyncService listingMarketSyncService;
     @Mock private ListingMarketValueService listingMarketValueService;
     @Mock private com.pms.service.masterstock.MasterStockRecalculator masterStockRecalculator;
+    @Mock private NewChannelOptionStock newChannelOptionStock;
     @Mock private ListingChannel channel;
     @InjectMocks private CoupangListingImportServiceImpl service;
 

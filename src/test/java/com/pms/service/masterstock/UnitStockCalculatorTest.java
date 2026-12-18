@@ -23,8 +23,20 @@ class UnitStockCalculatorTest {
         assertThat(UnitStockCalculator.optionStock(Map.of(10L, 4, 20L, 1), Map.of(10L, 1, 20L, 1))).isEqualTo(1);
     }
 
+    /** FEATURE_2612_13 / D77: a product without a number is not actual and is left out. */
     @Test
-    void testOptionStockTreatsMissingUnitAsZero() {
-        assertThat(UnitStockCalculator.optionStock(Map.of(10L, 4), Map.of(10L, 1, 20L, 1))).isZero();
+    void testOptionStockSkipsProductWithoutNumber() {
+        assertThat(UnitStockCalculator.optionStock(Map.of(10L, 30), Map.of(10L, 6, 20L, 1))).isEqualTo(5);
+    }
+
+    @Test
+    void testOptionStockIsZeroWhenActualProductEmpty() {
+        assertThat(UnitStockCalculator.optionStock(Map.of(10L, 0), Map.of(10L, 6, 20L, 1))).isZero();
+    }
+
+    /** FEATURE_2612_13 / D80 ④: no actual product = empty (9999 on the market). */
+    @Test
+    void testOptionStockIsNullWithoutActualProduct() {
+        assertThat(UnitStockCalculator.optionStock(Map.of(), Map.of(10L, 6))).isNull();
     }
 }

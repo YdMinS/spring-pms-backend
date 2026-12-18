@@ -22,6 +22,7 @@ import com.pms.repository.ProductListingOptionRepository;
 import com.pms.repository.ProductListingRepository;
 import com.pms.repository.SellerRepository;
 import com.pms.service.listing.ListingOptionNames;
+import com.pms.service.masterstock.NewChannelOptionStock;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -64,6 +65,7 @@ public class ChannelAddServiceImpl implements ChannelAddService {
     private final CategoryMappingRepository categoryMappingRepository;
     private final MasterPlatformCategoryRepository masterPlatformCategoryRepository;
     private final ListingAssetService listingAssetService;
+    private final NewChannelOptionStock newChannelOptionStock;
 
     /**
      * Self proxy so the batch loop reaches {@link #addChannel} through the {@code REQUIRES_NEW} advice (a direct
@@ -112,6 +114,8 @@ public class ChannelAddServiceImpl implements ChannelAddService {
             throw new IllegalArgumentException(platform + " 카테고리 매핑 미설정");
         }
 
+        NewChannelOptionStock.Baseline baseline = newChannelOptionStock.before(masterProductId);
+
         // --- copy: master options → listing options (구성품은 마스터 옵션이 갖는다, 2609_71) ---
         ProductListing cell = productListingRepository.save(ProductListing.builder()
                 .masterProduct(master)
@@ -144,6 +148,9 @@ public class ChannelAddServiceImpl implements ChannelAddService {
 
         // --- auto-generate (reuse 3b-2 seam; margin/box/delivery unset → 400 rolls back) ---
         listingAssetService.regenerateAssets(cell);
+
+        // FEATURE_2612_13 / D81: an ACTUAL master computes and sends the new channel's options; a fully sold-out master pauses them too.
+        newChannelOptionStock.after(baseline, List.of());
 
         return ChannelAddResponse.builder()
                 .productListingId(cell.getId())

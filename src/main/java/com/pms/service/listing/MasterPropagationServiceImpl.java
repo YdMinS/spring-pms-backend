@@ -8,6 +8,7 @@ import com.pms.repository.GeneratedProductDataRepository;
 import com.pms.repository.MasterProductRepository;
 import com.pms.repository.ProductListingRepository;
 import com.pms.service.ListingAssetService;
+import com.pms.service.masterstock.NewChannelOptionStock;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -39,6 +40,7 @@ public class MasterPropagationServiceImpl implements MasterPropagationService {
     private final GeneratedProductDataRepository generatedProductDataRepository;
     private final ListingAssetService listingAssetService;
     private final MasterOptionChannelSync masterOptionChannelSync;
+    private final NewChannelOptionStock newChannelOptionStock;
 
     /** Self proxy so {@link #propagateOne} goes through the {@code REQUIRES_NEW} advice (not a direct call). */
     @Autowired
@@ -76,7 +78,10 @@ public class MasterPropagationServiceImpl implements MasterPropagationService {
     public void propagateOne(ProductListing cell) {
         // 1. Reconcile this cell's option STRUCTURE with the master (86): create options the master gained,
         //    ⚠️ Cell-scoped on purpose — this method runs once per cell in its own REQUIRES_NEW transaction.
+        // FEATURE_2612_13 / D81: options created switched off by the structure sync take the master's numbers and, on a fully sold-out master, its pause.
+        NewChannelOptionStock.Baseline baseline = cell.getMasterProduct() == null ? null : newChannelOptionStock.before(cell.getMasterProduct().getId());
         masterOptionChannelSync.syncStructure(cell);
+        if (baseline != null) newChannelOptionStock.after(baseline, List.of());
         // 2. 2609_71: 수량 동기화 단계는 사라졌다 — 셀에 구성품 사본이 없어 맞출 대상이 없다. 구성품은
         //    master_product_option_id FK 를 타고 마스터 옵션의 items 를 그대로 따른다.
         // 3. Re-generate assets via the 03 seam (thumbnail / detail stub / per-option selling price). Reuse-only.

@@ -284,3 +284,5 @@ databaseChangeLog:
       file: db/changelog/changes/141-amount-basis.yaml
   - include:
       file: db/changelog/changes/142-shipping-cost-seller-debt.yaml
+  - include:
+      file: db/changelog/changes/143-product-unit-stock.yaml

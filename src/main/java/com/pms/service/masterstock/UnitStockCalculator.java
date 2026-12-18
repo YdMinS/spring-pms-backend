@@ -3,10 +3,9 @@ package com.pms.service.masterstock;
 import java.util.Map;
 
 /**
- * Unit stock → option stock (FEATURE_2612_03 / D26 · R10) — the only place that turns unit stock into option stock.
+ * Product stock → option stock (FEATURE_2612_13 / D77) — the only place that turns product stocks into option stock.
  *
- * <p>Option stock = for every component product of the option, {@code unit stock ÷ quantity in the option} rounded
- * down, and the smallest of those. A product without a unit stock counts as 0; an option without components is 0.</p>
+ * <p>Option stock = the smallest of {@code stock ÷ quantity} rounded down over the option's actual-stock products; a product missing from the map is not actual and is left out; no actual product = null.</p>
  *
  * <p>❌ Do not repeat this arithmetic in a private method elsewhere — call {@link #optionStock}.</p>
  *
@@ -21,22 +20,24 @@ public final class UnitStockCalculator {
     }
 
     /**
-     * @param unitsByProduct    product id → unit stock of the master (a missing product = 0)
+     * @param numbersByProduct product id → stock of the actual-stock products only
      * @param quantityByProduct product id → quantity of that product in one option unit
-     * @return the option stock (≥ 0)
+     * @return the option stock (≥ 0), or null when none of the option's products is actual
      */
-    public static int optionStock(Map<Long, Integer> unitsByProduct, Map<Long, Integer> quantityByProduct) {
-        if (quantityByProduct == null || quantityByProduct.isEmpty()) {
-            return 0;
+    public static Integer optionStock(Map<Long, Integer> numbersByProduct, Map<Long, Integer> quantityByProduct) {
+        if (quantityByProduct == null || quantityByProduct.isEmpty() || numbersByProduct == null) {
+            return null;
         }
-        int min = Integer.MAX_VALUE;
+        Integer min = null;
         for (Map.Entry<Long, Integer> entry : quantityByProduct.entrySet()) {
-            Integer units = unitsByProduct == null ? null : unitsByProduct.get(entry.getKey());
-            int available = units == null ? 0 : units;
+            Integer number = numbersByProduct.get(entry.getKey());
+            if (number == null) {
+                continue;
+            }
             int perOption = entry.getValue() == null ? 0 : entry.getValue();
-            int stock = perOption <= 0 ? 0 : available / perOption;
-            min = Math.min(min, stock);
+            int stock = perOption <= 0 ? 0 : Math.max(0, number) / perOption;
+            min = min == null ? stock : Math.min(min, stock);
         }
-        return Math.max(0, min);
+        return min;
     }
 }

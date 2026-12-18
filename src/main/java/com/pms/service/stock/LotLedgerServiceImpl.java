@@ -19,6 +19,7 @@ import com.pms.repository.StockAllocationRepository;
 import com.pms.repository.StockMovementRepository;
 import com.pms.service.PurchaseSettingService;
 import com.pms.service.cost.CostBasisResolver;
+import com.pms.service.masterstock.ProductStockSync;
 import com.pms.service.sales.SalesStatsService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -67,6 +68,7 @@ public class LotLedgerServiceImpl implements LotLedgerService {
     private final OrderLineRepository orderLineRepository;
     private final OrderLineExpander orderLineExpander;
     private final CostBasisResolver costBasisResolver;
+    private final ProductStockSync productStockSync;
 
     // ------------------------------------------------------------------ remaining
 
@@ -143,6 +145,12 @@ public class LotLedgerServiceImpl implements LotLedgerService {
     @Override
     @Transactional
     public void rebuild(Long productId) {
+        rebuildLots(productId);
+        // FEATURE_2612_13 / R6 · D36: every ledger save recomputes the product stock, even when the lots are skipped.
+        productStockSync.recompute(List.of(productId), true);
+    }
+
+    private void rebuildLots(Long productId) {
         if (!purchaseSettingService.isStockLinked()) return;                                          // ① D32
         stockMovementRepository.flush();
         List<StockMovement> all = stockMovementRepository.findByProductIdOrderByIdAsc(productId);

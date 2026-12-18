@@ -17,6 +17,7 @@ import com.pms.domain.Platform;
 import com.pms.domain.Product;
 import com.pms.domain.ProductListing;
 import com.pms.domain.ProductListingOption;
+import com.pms.domain.SalePause;
 import com.pms.domain.Seller;
 import com.pms.dto.request.MasterCategoryRequest;
 import com.pms.dto.request.MasterCompositionRequest;
@@ -73,7 +74,8 @@ import com.pms.service.listing.shipping.ShippingOverrideKeys;
 import com.pms.service.masterstock.MasterChannelStocks;
 import com.pms.service.masterstock.MasterShortageReader;
 import com.pms.service.masterstock.MasterStockRecalculator;
-import com.pms.service.masterstock.UnitStockCalculator;
+import com.pms.service.masterstock.NewChannelOptionStock;
+import com.pms.service.masterstock.SalePauseWriter;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -92,6 +94,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -154,8 +157,10 @@ public class MasterProductServiceImpl implements MasterProductService {
      * adapters, and the Coupang adapter depends on this service (a constructor reference would be a cycle).
      */
     private final ObjectProvider<ChannelStockPushService> channelStockPushService;
-    /** FEATURE_2612_03 / R10 · R17: unit stock → option stock, and the one lock on unit stock. */
+    /** FEATURE_2612_03 / R10 · R17: product stock → option stock and the master component lock (FEATURE_2612_13 / R1). */
     private final MasterStockRecalculator masterStockRecalculator;
+    private final SalePauseWriter salePauseWriter;
+    private final NewChannelOptionStock newChannelOptionStock;
     /** FEATURE_2612_03 / D47 ② · D55: shortage reads (list/detail n, composition-change delete). */
     private final MasterShortageReader masterShortageReader;
     /** FEATURE_2612_03 / D55: deletes the shortages of a product dropped from the composition. */
@@ -857,10 +862,10 @@ public class MasterProductServiceImpl implements MasterProductService {
 
             // Replace the component set (delete + re-insert), then re-validate every existing option
             // against the new set. A violation throws → the whole @Transactional PATCH rolls back.
-            // FEATURE_2612_03 / R10 · D55 · D56: lock first, carry the kept unit stock over by product id, drop the
-            // shortages of a removed product, and give a new product 0 on an ACTUAL master.
+            // FEATURE_2612_13 / R12 · D78: lock first, drop the shortages of a removed product, then clear every sale pause and recompute from the new composition.
+            Map<Long, Map<Long, Integer>> stocksBefore = masterStockRecalculator.snapshot(id);
+            boolean actualBefore = updated.getStockMode() == MasterStockMode.ACTUAL;
             List<MasterProductComponent> before = masterStockRecalculator.lockComponents(id);
-            Map<Long, Integer> keptUnits = masterStockRecalculator.unitsByProduct(id);
             Set<Long> newProductIds = products.stream().map(Product::getId).collect(Collectors.toSet());
             Set<Long> removed = before.stream().map(c -> c.getProduct().getId())
                     .filter(productId -> !newProductIds.contains(productId))
@@ -876,8 +881,6 @@ public class MasterProductServiceImpl implements MasterProductService {
             for (Product product : products) {
                 componentRepository.save(MasterProductComponent.builder()
                         .masterProduct(updated).product(product)
-                        .unitStock(keptUnits.containsKey(product.getId()) ? keptUnits.get(product.getId())
-                                : (updated.getStockMode() == MasterStockMode.ACTUAL ? 0 : null))
                         .build());
             }
 
@@ -894,15 +897,24 @@ public class MasterProductServiceImpl implements MasterProductService {
                         .collect(Collectors.toMap(it -> it.getProduct().getId(), MasterProductOptionItem::getQuantity));
                 assertCoversComponents(newComponentIds, vector, "구성 변경이 기존 옵션과 불일치");
             }
-            if (updated.getStockMode() == MasterStockMode.ACTUAL) {
-                masterStockRecalculator.pushAfterCommit(masterStockRecalculator.recalculate(id));
+            // R12: clear every pause → refresh the stock mode → recompute or empty → push after the commit
+            if (actualBefore || products.stream().anyMatch(Product::isActualStock)) {
+                salePauseWriter.clearMaster(id, EnumSet.allOf(SalePause.class));
             }
+            MasterStockMode mode = masterStockRecalculator.refreshStockMode(id);
+            boolean recomputed = false;
+            if (mode == MasterStockMode.ACTUAL) {
+                masterStockRecalculator.writeOptionStocks(id);
+                recomputed = true;
+            } else if (actualBefore) {
+                masterStockRecalculator.clearOptionStocks(id);
+                recomputed = true;
+            }
+            if (recomputed) {
+                masterStockRecalculator.pushAfterCommit(masterStockRecalculator.changedSince(stocksBefore, id));
+            }
+            return mapToResponse(updated.toBuilder().stockMode(mode).build());
         }
-
-        // Layer-A auto-trigger (3d): re-generate linked cells after the master content is saved. Each cell runs
-        // in its own REQUIRES_NEW transaction (this @Transactional update stays open), so a cell failure never
-        // rolls the master save back. Cells without generated assets are a no-op (skip) — safe for tests too.
-        masterPropagationService.propagate(id);
 
         return mapToResponse(updated);
     }
@@ -971,10 +983,10 @@ public class MasterProductServiceImpl implements MasterProductService {
 
         // ---------------------------------------------------------------- replace the component set
 
-        // FEATURE_2612_03 / R10 · D55 · D56: lock first, carry the kept unit stock over by product id, drop the
-        // shortages of a removed product, and give a new product 0 on an ACTUAL master.
+        // FEATURE_2612_13 / R12 · D78: lock first, drop the shortages of a removed product, then clear every sale pause and recompute from the new composition.
+        Map<Long, Map<Long, Integer>> stocksBefore = masterStockRecalculator.snapshot(id);
+        boolean actualBefore = master.getStockMode() == MasterStockMode.ACTUAL;
         List<MasterProductComponent> before = masterStockRecalculator.lockComponents(id);
-        Map<Long, Integer> keptUnits = masterStockRecalculator.unitsByProduct(id);
         Set<Long> removed = before.stream().map(c -> c.getProduct().getId())
                 .filter(productId -> !newComponentIds.contains(productId))
                 .collect(Collectors.toCollection(LinkedHashSet::new));
@@ -989,8 +1001,6 @@ public class MasterProductServiceImpl implements MasterProductService {
         for (Product product : products) {
             componentRepository.save(MasterProductComponent.builder()
                     .masterProduct(master).product(product)
-                    .unitStock(keptUnits.containsKey(product.getId()) ? keptUnits.get(product.getId())
-                            : (master.getStockMode() == MasterStockMode.ACTUAL ? 0 : null))
                     .build());
         }
 
@@ -1056,11 +1066,24 @@ public class MasterProductServiceImpl implements MasterProductService {
         // just wrote three kinds of cell row (BOM, option price, needsMarketSync) and propagateOne runs
         // REQUIRES_NEW per cell — it would block on our uncommitted locks and read the pre-change composition.
         // The controller calls it after this transaction has committed.
-        if (master.getStockMode() == MasterStockMode.ACTUAL) {
-            masterStockRecalculator.pushAfterCommit(masterStockRecalculator.recalculate(id));
+        // No clamp here for ALWAYS_STOCKED — stock is untouched.
+        // R12: clear every pause → refresh the stock mode → recompute or empty → push after the commit
+        if (actualBefore || products.stream().anyMatch(Product::isActualStock)) {
+            salePauseWriter.clearMaster(id, EnumSet.allOf(SalePause.class));
         }
-        // No clamp here for ALWAYS_STOCKED — stock is untouched. ACTUAL masters are recalculated above (MasterStockRecalculator clamps what it rewrites).
-        return mapToResponse(master);
+        MasterStockMode mode = masterStockRecalculator.refreshStockMode(id);
+        boolean recomputed = false;
+        if (mode == MasterStockMode.ACTUAL) {
+            masterStockRecalculator.writeOptionStocks(id);
+            recomputed = true;
+        } else if (actualBefore) {
+            masterStockRecalculator.clearOptionStocks(id);
+            recomputed = true;
+        }
+        if (recomputed) {
+            masterStockRecalculator.pushAfterCommit(masterStockRecalculator.changedSince(stocksBefore, id));
+        }
+        return mapToResponse(master.toBuilder().stockMode(mode).build());
     }
 
     /**
@@ -1243,11 +1266,14 @@ public class MasterProductServiceImpl implements MasterProductService {
     public MasterOptionResponse createOption(Long masterId, MasterOptionRequest request) {
         MasterProduct master = requireScopedMaster(masterId);
         assertNameUnique(masterId, request.getName(), null);
+        NewChannelOptionStock.Baseline baseline = newChannelOptionStock.before(masterId);
         MasterProductOption option = persistOption(master, request, componentProductIds(masterId));
         // 86: the master is the option universe — an added option belongs on every channel of this master
         // (switched off there; see MasterOptionChannelSync). Same transaction, so a failed sync rolls the
         // option back rather than leaving the channels behind.
         masterOptionChannelSync.onOptionCreated(masterId, option);
+        // FEATURE_2612_13 / D81: the options just propagated (switched off) take the master's numbers and, on a fully sold-out master, its pause.
+        newChannelOptionStock.after(baseline, List.of());
         masterStockRecalculator.writeStockState(masterId);
         // A brand-new option can never be on the market, but run the same judgement rather than hard-coding
         // false — one rule, one code path.
@@ -1330,9 +1356,9 @@ public class MasterProductServiceImpl implements MasterProductService {
                 // 102: stock follows the request as-is — null CLEARS it (back to unset), unlike the
                 // delivery/box "null = keep" rule above. The option form always posts every field, and
                 // emptying the stock box is a valid intent. FEATURE_2612_03 / D39: an ACTUAL master computes it from
-                // the unit stock instead.
+                // the product stocks instead (FEATURE_2612_13 / D77).
                 .stockQuantity(master.getStockMode() == MasterStockMode.ACTUAL
-                        ? Integer.valueOf(UnitStockCalculator.optionStock(masterStockRecalculator.unitsByProduct(masterId), vector))
+                        ? masterStockRecalculator.masterOptionStock(masterId, vector)
                         : request.getStockQuantity())
                 .build());
         masterStockRecalculator.writeStockState(masterId);
@@ -1340,9 +1366,15 @@ public class MasterProductServiceImpl implements MasterProductService {
         resyncChannels(masterId, updated, oldName, renamed, quantitiesChanged);
         // 102/D5: channel stock may not exceed the master's — lowering the master pulls the channels above it
         // down. Runs on every save (a stock-only edit changes neither name nor quantities), so it must sit
-        // outside resyncChannels' early return.
-        int clampedChannels = MasterChannelStocks.clampChannelStocks(
-                productListingRepository, productListingOptionRepository, masterId, updated);
+        // outside resyncChannels' early return. FEATURE_2612_13 / R3 · R4: an ACTUAL master writes the channel numbers
+        // itself instead (no clamp).
+        int clampedChannels = 0;
+        if (master.getStockMode() == MasterStockMode.ACTUAL) {
+            masterStockRecalculator.writeOptionStocks(masterId);
+        } else {
+            clampedChannels = MasterChannelStocks.clampChannelStocks(
+                    productListingRepository, productListingOptionRepository, masterId, updated);
+        }
         // Reuse the judgement computed above — re-running the helper would double the lock queries per save.
         return new SavedOption(mapToOptionResponse(updated, vector, locked, clampedChannels),
                 MasterChannelStocks.changedStocks(stocksBefore, MasterChannelStocks.marketStocks(
@@ -1818,10 +1850,9 @@ public class MasterProductServiceImpl implements MasterProductService {
                 .package_(request.getPackageId() != null ? requirePackage(request.getPackageId()) : null)
                 .categoryAttributes(request.getCategoryAttributes())    // null = no override (59)
                 .categoryNotices(request.getCategoryNotices())
-                // null = unset → 9999 fallback (102); an ACTUAL master computes it from the unit stock (FEATURE_2612_03)
+                // null = unset → 9999 fallback (102); an ACTUAL master computes it from the product stocks (FEATURE_2612_13 / D77)
                 .stockQuantity(master.getStockMode() == MasterStockMode.ACTUAL
-                        ? Integer.valueOf(UnitStockCalculator.optionStock(
-                                masterStockRecalculator.unitsByProduct(master.getId()), vector))
+                        ? masterStockRecalculator.masterOptionStock(master.getId(), vector)
                         : request.getStockQuantity())
                 .build());
         saveItems(option, vector);
