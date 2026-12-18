@@ -7,15 +7,16 @@ import com.pms.domain.MasterStockMode;
 import com.pms.domain.MasterStockState;
 import com.pms.domain.ProductListing;
 import com.pms.domain.ProductListingOption;
-import com.pms.dto.request.MasterChannelReleaseRequest;
-import com.pms.dto.request.MasterStockModeRequest;
-import com.pms.dto.request.MasterUnitInput;
-import com.pms.dto.request.MasterUnitStockRequest;
+import com.pms.domain.Product;
+import com.pms.domain.SalePause;
 import com.pms.dto.response.MasterStockBatchResponse;
+import com.pms.dto.response.ChannelPauseLine;
 import com.pms.dto.response.MasterStockResult;
-import com.pms.dto.response.MasterUnitStockLine;
-import com.pms.dto.response.MasterUnitStockResponse;
-import com.pms.dto.response.StockBalanceView;
+import com.pms.dto.response.RelatedMasterLine;
+import com.pms.dto.response.ReleasePreviewResponse;
+import com.pms.dto.response.SellerStockLine;
+import com.pms.dto.response.SoldOutPreviewResponse;
+import com.pms.dto.response.StockWarningLine;
 import com.pms.exception.MasterStockStateChangedException;
 import com.pms.exception.ResourceNotFoundException;
 import com.pms.repository.MasterProductComponentRepository;
@@ -23,10 +24,8 @@ import com.pms.repository.MasterProductOptionRepository;
 import com.pms.repository.MasterProductRepository;
 import com.pms.repository.ProductListingOptionRepository;
 import com.pms.repository.ProductListingRepository;
-import com.pms.service.PurchaseSettingService;
 import com.pms.service.listing.ChannelStockPushService;
 import com.pms.service.listing.StockPushLine;
-import com.pms.service.stock.StockLedgerService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -36,23 +35,26 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 /**
- * Master stock endpoints (FEATURE_2612_03 / E1~E6 · PLAN §3-5 · R3~R8 · R15 · R17).
+ * Master stock endpoints (FEATURE_2612_03 / E1 · E2 · E6 · R3 · R7 · R15 · R17, FEATURE_2612_13 / E1P · E2P · E7 · E14 · D62 ~ D68).
  *
  * <p>Common flow: validate (no writes) → {@code transactionTemplate.execute}(lock → a release re-reads the sold-out state with a scalar query (never the persistence context) and checks it, 409 when it moved (FEATURE_2612_04 / D20 · R6) → save → targets) → after the commit
  * {@link ChannelStockPushService#push} per master (only when something moved) → {@link MasterStockResult}. Shortage
- * records are neither read nor written here (D50); the stock ledger is read only (R16).</p>
+ * records are neither read nor written here (D50); the stock ledger is not read.</p>
  */
 @Slf4j
 @Service
@@ -60,18 +62,16 @@ import java.util.stream.Collectors;
 @Transactional(readOnly = true)
 public class MasterStockServiceImpl implements MasterStockService {
 
-    private static final String NOT_ACTUAL = "실제 재고 모드 마스터만 낱개 재고를 넣을 수 있습니다";
-    private static final String UNITS_MISMATCH = "구성상품마다 낱개 재고를 넣어야 합니다";
-    private static final String SAME_MODE = "이미 그 재고 관리 방식입니다";
+    static final String CHANNEL_PAUSE_NOT_ACTUAL = "실제 재고 마스터만 판매채널을 일시 정지할 수 있습니다";
 
     private final MasterProductRepository masterProductRepository;
     private final MasterProductComponentRepository componentRepository;
     private final MasterProductOptionRepository optionRepository;
     private final ProductListingRepository productListingRepository;
     private final ProductListingOptionRepository productListingOptionRepository;
-    private final StockLedgerService stockLedgerService;
-    private final PurchaseSettingService purchaseSettingService;
     private final MasterStockRecalculator masterStockRecalculator;
+    private final SalePauseWriter salePauseWriter;
+    private final ProductStockReader productStockReader;
     private final ChannelStockPushService channelStockPushService;
     private final TransactionTemplate transactionTemplate;
 
@@ -89,12 +89,13 @@ public class MasterStockServiceImpl implements MasterStockService {
             Map<Long, Map<Long, List<Long>>> moved = new LinkedHashMap<>();
             for (MasterProduct master : byId) {
                 Long id = master.getId();
-                writeOptions(id, option -> true, 0);
                 if (master.getStockMode() == MasterStockMode.ACTUAL) {
-                    // R4: the channels follow the master's 0 — they are not written (D44).
-                    zeroUnits(id);
+                    // FEATURE_2612_13 / D62 · D63: a pause only — the master and product numbers stay.
+                    salePauseWriter.pauseMaster(id);
+                    masterStockRecalculator.writeStockState(id);
                 } else {
-                    // R3: every channel option of every listing, switched-off and channel-only included.
+                    // R15 · R3: every option 0, every channel option of every listing (switched-off and channel-only too).
+                    writeOptions(id, option -> true, 0);
                     writeChannelOptions(allChannelOptions(id), option -> true, 0);
                 }
                 moved.put(id, masterStockRecalculator.changedSince(before.get(id), id));
@@ -107,8 +108,71 @@ public class MasterStockServiceImpl implements MasterStockService {
     }
 
     @Override
+    public SoldOutPreviewResponse soldOutPreview(List<Long> masterIds) {
+        List<MasterProduct> masters = requireScopedMasters(masterIds);
+        Set<Long> requested = masters.stream().map(MasterProduct::getId).collect(Collectors.toSet());
+        Map<Long, Product> actualProducts = new TreeMap<>();
+        componentRepository.findWithProductByMasterProductIdIn(requested).stream()
+                .map(MasterProductComponent::getProduct)
+                .filter(product -> product != null && product.isActualStock())
+                .forEach(product -> actualProducts.putIfAbsent(product.getId(), product));
+        if (actualProducts.isEmpty()) {
+            return new SoldOutPreviewResponse(List.of(), List.of());
+        }
+
+        // D48: the numbers still above 0, product id ascending (per seller = one line per seller).
+        Map<Long, Integer> integrated = productStockReader.integratedStocks(actualProducts.keySet());
+        Map<Long, List<SellerStockLine>> bySeller = productStockReader.sellerStocks(actualProducts.keySet());
+        List<StockWarningLine> warnings = new ArrayList<>();
+        for (Product product : actualProducts.values()) {
+            if (product.isStockPerSeller()) {
+                bySeller.getOrDefault(product.getId(), List.of()).stream()
+                        .filter(line -> line.unitStock() > 0)
+                        .forEach(line -> warnings.add(new StockWarningLine(product.getId(), product.getProductName(),
+                                line.sellerName(), line.unitStock())));
+            } else {
+                Integer number = integrated.get(product.getId());
+                if (number != null && number > 0) {
+                    warnings.add(new StockWarningLine(product.getId(), product.getProductName(), null, number));
+                }
+            }
+        }
+
+        // D74 · D23: the other masters using those products, master id ascending.
+        List<Long> relatedIds = componentRepository.findMasterIdsContainingAny(actualProducts.keySet()).stream()
+                .filter(id -> !requested.contains(id))
+                .distinct()
+                .sorted()
+                .toList();
+        List<RelatedMasterLine> related = new ArrayList<>();
+        if (!relatedIds.isEmpty()) {
+            Map<Long, MasterProduct> relatedMasters = masterProductRepository.findScopedByIdIn(relatedIds).stream()
+                    .collect(Collectors.toMap(MasterProduct::getId, master -> master, (a, b) -> a));
+            Map<Long, Set<Long>> sharedByMaster = new HashMap<>();
+            componentRepository.findWithProductByMasterProductIdIn(relatedIds).stream()
+                    .filter(component -> actualProducts.containsKey(component.getProduct().getId()))
+                    .forEach(component -> sharedByMaster
+                            .computeIfAbsent(component.getMasterProduct().getId(), id -> new TreeSet<>())
+                            .add(component.getProduct().getId()));
+            Map<Long, String> states = stockStates(relatedIds);
+            for (Long id : relatedIds) {
+                MasterProduct master = relatedMasters.get(id);
+                if (master == null) {
+                    continue;
+                }
+                List<String> names = sharedByMaster.getOrDefault(id, Set.of()).stream()
+                        .map(productId -> actualProducts.get(productId).getProductName())
+                        .toList();
+                related.add(new RelatedMasterLine(id, master.getName(),
+                        master.getStockMode() == null ? null : master.getStockMode().name(), names, states.get(id)));
+            }
+        }
+        return new SoldOutPreviewResponse(warnings, related);
+    }
+
+    @Override
     @Transactional(propagation = Propagation.SUPPORTS)
-    public MasterStockBatchResponse release(List<Long> masterIds) {
+    public MasterStockBatchResponse release(List<Long> masterIds, boolean reviveChannelPauses) {
         List<MasterProduct> masters = requireScopedMasters(masterIds);
         Map<Long, Map<Long, Map<Long, Integer>>> before = snapshots(masters);
         Map<Long, Map<Long, List<Long>>> targets = transactionTemplate.execute(status -> {
@@ -119,11 +183,15 @@ public class MasterStockServiceImpl implements MasterStockService {
             Map<Long, Map<Long, List<Long>>> moved = new LinkedHashMap<>();
             for (MasterProduct master : masters) {
                 Long id = master.getId();
-                writeOptions(id, option -> true, null);
-                writeChannelOptions(allChannelOptions(id), option -> true, null);
                 if (master.getStockMode() == MasterStockMode.ACTUAL) {
-                    // D4: an ACTUAL master is released to 9999 too — it becomes ALWAYS_STOCKED (units kept, D11).
-                    masterProductRepository.save(master.toBuilder().stockMode(MasterStockMode.ALWAYS_STOCKED).build());
+                    // FEATURE_2612_13 / D67: the master pause goes; the channel pause only when revived.
+                    salePauseWriter.clearMaster(id, reviveChannelPauses
+                            ? EnumSet.allOf(SalePause.class)
+                            : EnumSet.of(SalePause.MASTER_SOLD_OUT));
+                    masterStockRecalculator.writeOptionStocks(id);
+                } else {
+                    writeOptions(id, option -> true, null);
+                    writeChannelOptions(allChannelOptions(id), option -> true, null);
                 }
                 moved.put(id, masterStockRecalculator.changedSince(before.get(id), id));
             }
@@ -134,125 +202,57 @@ public class MasterStockServiceImpl implements MasterStockService {
                 .toList());
     }
 
-    // ---------------------------------------------------------------- E3
-
     @Override
-    public MasterUnitStockResponse getUnitStocks(Long masterId) {
-        MasterProduct master = requireScopedMaster(masterId);
-        boolean stockLinked = purchaseSettingService.isStockLinked();
-        List<MasterUnitStockLine> lines = componentRepository.findWithProductByMasterProductIdIn(List.of(masterId))
-                .stream()
-                .map(component -> new MasterUnitStockLine(
-                        component.getProduct().getId(),
-                        component.getProduct().getProductName(),
-                        component.getUnitStock(),
-                        stockLinked ? balanceOf(component.getProduct().getId()) : null))
+    public ReleasePreviewResponse releasePreview(List<Long> masterIds) {
+        List<MasterProduct> masters = requireScopedMasters(masterIds).stream()
+                .sorted(Comparator.comparing(MasterProduct::getId))
                 .toList();
-        return new MasterUnitStockResponse(master.getId(), master.getStockMode(), stockLinked, lines);
-    }
-
-    /** D31: every seller's positive balance, the unassigned seller and negatives left out. */
-    private Long balanceOf(Long productId) {
-        return stockLedgerService.balances(productId, null, null).stream()
-                .filter(view -> view.sellerId() != null && view.onHand() > 0)
-                .mapToLong(StockBalanceView::onHand)
-                .sum();
-    }
-
-    // ---------------------------------------------------------------- E4
-
-    @Override
-    @Transactional(propagation = Propagation.SUPPORTS)
-    public MasterStockResult saveUnitStocks(Long masterId, MasterUnitStockRequest request) {
-        MasterProduct master = requireScopedMaster(masterId);
-        if (!request.isRelease() && master.getStockMode() != MasterStockMode.ACTUAL) {
-            throw new IllegalArgumentException(NOT_ACTUAL);
-        }
-        Map<Long, Integer> units = requireUnits(masterId, request.getUnits());
-        Map<Long, Map<Long, Integer>> before = masterStockRecalculator.snapshot(masterId);
-        Map<Long, List<Long>> targets = transactionTemplate.execute(status -> {
-            masterStockRecalculator.lockComponents(masterId);
-            if (request.isRelease()) {
-                requireMasterSoldOut(List.of(masterId));
-                if (master.getStockMode() != MasterStockMode.ACTUAL) {
-                    // D14: a release with unit stock turns an ALWAYS_STOCKED master into ACTUAL (before the recompute).
-                    masterProductRepository.save(master.toBuilder().stockMode(MasterStockMode.ACTUAL).build());
+        Map<Long, List<ProductListing>> cellsByMaster = productListingRepository
+                .findWithSellerByMasterProductIdIn(masters.stream().map(MasterProduct::getId).toList()).stream()
+                .filter(cell -> cell.getMasterProduct() != null)
+                .collect(Collectors.groupingBy(cell -> cell.getMasterProduct().getId()));
+        List<ChannelPauseLine> lines = new ArrayList<>();
+        for (MasterProduct master : masters) {
+            List<ProductListing> cells = cellsByMaster.getOrDefault(master.getId(), List.of()).stream()
+                    .sorted(Comparator.comparing(ProductListing::getId))
+                    .toList();
+            for (ProductListing cell : cells) {
+                boolean channelPaused = productListingOptionRepository.findByProductListingId(cell.getId()).stream()
+                        .anyMatch(option -> option.getSalePause() == SalePause.CHANNEL);
+                if (channelPaused) {
+                    lines.add(new ChannelPauseLine(master.getId(), master.getName(), cell.getId(),
+                            cell.getSeller() == null ? null : cell.getSeller().getSellerName(),
+                            cell.getPlatform() == null ? null : cell.getPlatform().name()));
                 }
             }
-            writeUnits(masterId, units);
-            if (request.isRelease()) {
-                // R6: a master-level release clears every channel zero.
-                writeChannelOptions(allChannelOptions(masterId), option -> isZero(option.getStockQuantity()), null);
-            }
-            masterStockRecalculator.writeOptionStocks(masterId);
-            return masterStockRecalculator.changedSince(before, masterId);
-        });
-        return MasterStockResult.of(master, null, push(targets));
+        }
+        return new ReleasePreviewResponse(lines);
     }
 
-    // ---------------------------------------------------------------- E5
+    // ---------------------------------------------------------------- E6 · E7
 
     @Override
     @Transactional(propagation = Propagation.SUPPORTS)
-    public MasterStockResult changeStockMode(Long masterId, MasterStockModeRequest request) {
+    public MasterStockResult releaseChannel(Long masterId, Long listingId) {
         MasterProduct master = requireScopedMaster(masterId);
-        MasterStockMode target = request.getStockMode();
-        if (master.getStockMode() == target) {
-            throw new IllegalArgumentException(SAME_MODE);
+        ProductListing listing = requireMasterListing(masterId, listingId);
+        Map<Long, Map<Long, Integer>> before = masterStockRecalculator.snapshot(masterId);
+        if (master.getStockMode() == MasterStockMode.ACTUAL) {
+            Map<Long, List<Long>> targets = transactionTemplate.execute(status -> {
+                masterStockRecalculator.lockComponents(masterId);
+                boolean paused = productListingOptionRepository.findByProductListingId(listing.getId()).stream()
+                        .anyMatch(option -> option.getSalePause() != null);
+                if (!paused) {
+                    throw new MasterStockStateChangedException();
+                }
+                // FEATURE_2612_13 / D68: every pause of this channel, whatever the reason; the other channels stay.
+                salePauseWriter.clearListing(listing.getId());
+                masterStockRecalculator.writeOptionStocks(masterId);
+                return masterStockRecalculator.changedSince(before, masterId);
+            });
+            return MasterStockResult.of(master, null, push(targets));
         }
         boolean soldOut = masterStockRecalculator.isSoldOut(masterId);
-        Map<Long, Integer> units = target == MasterStockMode.ACTUAL && !soldOut
-                ? requireUnits(masterId, request.getUnits())
-                : null;
-        Map<Long, Map<Long, Integer>> before = masterStockRecalculator.snapshot(masterId);
-        Map<Long, List<Long>> targets = transactionTemplate.execute(status -> {
-            masterStockRecalculator.lockComponents(masterId);
-            if (target == MasterStockMode.ACTUAL) {
-                List<ProductListingOption> channelOptions = allChannelOptions(masterId);
-                if (soldOut) {
-                    // R8: units 0 (the request is ignored), channel zeros cleared everywhere, linked numbers cleared.
-                    zeroUnits(masterId);
-                    writeChannelOptions(channelOptions, option -> isZero(option.getStockQuantity())
-                            || (isLinked(option) && option.getStockQuantity() != null), null);
-                } else {
-                    writeUnits(masterId, units);
-                    // D45: a linked channel option keeps only empty or 0.
-                    writeChannelOptions(channelOptions, option -> isLinked(option)
-                            && option.getStockQuantity() != null && !isZero(option.getStockQuantity()), null);
-                }
-                masterProductRepository.save(master.toBuilder().stockMode(MasterStockMode.ACTUAL).build());
-                if (!soldOut) {
-                    masterStockRecalculator.writeOptionStocks(masterId);
-                }
-            } else {
-                if (soldOut) {
-                    // D44: the empty channels keep the master's sold-out as their own 0.
-                    writeChannelOptions(allChannelOptions(masterId), option -> option.getStockQuantity() == null, 0);
-                } else {
-                    writeOptions(masterId, option -> true, null);
-                }
-                masterProductRepository.save(master.toBuilder().stockMode(MasterStockMode.ALWAYS_STOCKED).build());
-            }
-            return masterStockRecalculator.changedSince(before, masterId);
-        });
-        return MasterStockResult.of(master, null, push(targets));
-    }
-
-    // ---------------------------------------------------------------- E6
-
-    @Override
-    @Transactional(propagation = Propagation.SUPPORTS)
-    public MasterStockResult releaseChannel(Long masterId, Long listingId, MasterChannelReleaseRequest request) {
-        MasterProduct master = requireScopedMaster(masterId);
-        ProductListing listing = productListingRepository.findScopedById(listingId)
-                .filter(found -> found.getMasterProduct() != null && masterId.equals(found.getMasterProduct().getId()))
-                .orElseThrow(() -> new ResourceNotFoundException("ProductListing", listingId));
-        boolean soldOut = masterStockRecalculator.isSoldOut(masterId);
-        boolean actual = master.getStockMode() == MasterStockMode.ACTUAL;
-        Map<Long, Integer> units = actual && soldOut
-                ? requireUnits(masterId, request == null ? null : request.getUnits())
-                : null;
-        Map<Long, Map<Long, Integer>> before = masterStockRecalculator.snapshot(masterId);
         Map<Long, List<Long>> targets = transactionTemplate.execute(status -> {
             masterStockRecalculator.lockComponents(masterId);
             requireChannelSoldOut(masterId, listing.getId(), soldOut);
@@ -265,19 +265,76 @@ public class MasterStockServiceImpl implements MasterStockService {
                     }
                 }
                 writeChannelOptions(others, option -> isLinked(option) && option.getStockQuantity() == null, 0);
-                if (!actual) {
-                    writeOptions(masterId, option -> true, null);
-                }
+                writeOptions(masterId, option -> true, null);
             }
             writeChannelOptions(productListingOptionRepository.findByProductListingId(listing.getId()),
                     option -> true, null);
-            if (actual && soldOut) {
-                writeUnits(masterId, units);
-                masterStockRecalculator.writeOptionStocks(masterId);
-            }
             return masterStockRecalculator.changedSince(before, masterId);
         });
         return MasterStockResult.of(master, null, push(targets));
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.SUPPORTS)
+    public MasterStockResult pauseChannel(Long masterId, Long listingId) {
+        MasterProduct master = requireScopedMaster(masterId);
+        if (master.getStockMode() != MasterStockMode.ACTUAL) {
+            throw new IllegalArgumentException(CHANNEL_PAUSE_NOT_ACTUAL);
+        }
+        ProductListing listing = requireMasterListing(masterId, listingId);
+        Map<Long, Map<Long, Integer>> before = masterStockRecalculator.snapshot(masterId);
+        Map<Long, List<Long>> targets = transactionTemplate.execute(status -> {
+            masterStockRecalculator.lockComponents(masterId);
+            // FEATURE_2612_13 / D68: every active option of the channel gets CHANNEL.
+            salePauseWriter.pauseListing(listing.getId());
+            masterStockRecalculator.writeStockState(masterId);
+            return masterStockRecalculator.changedSince(before, masterId);
+        });
+        return MasterStockResult.of(master, null, push(targets));
+    }
+
+    // ---------------------------------------------------------------- E14
+
+    @Override
+    @Transactional(propagation = Propagation.SUPPORTS)
+    public MasterStockBatchResponse clearSalePauses(List<Long> listingOptionIds) {
+        List<Long> ids = new ArrayList<>(new LinkedHashSet<>(listingOptionIds));
+        Map<Long, ProductListingOption> found = productListingOptionRepository.findWithConfigByIdIn(ids).stream()
+                .collect(Collectors.toMap(ProductListingOption::getId, option -> option, (a, b) -> a));
+        Set<Long> masterIdSet = new TreeSet<>();
+        for (Long id : ids) {
+            ProductListingOption option = found.get(id);
+            if (option == null || option.getProductListing() == null) {
+                throw new ResourceNotFoundException("ProductListingOption", id);
+            }
+            if (option.getProductListing().getMasterProduct() != null) {
+                masterIdSet.add(option.getProductListing().getMasterProduct().getId());
+            }
+        }
+        List<MasterProduct> masters = masterIdSet.isEmpty()
+                ? List.of()
+                : masterProductRepository.findScopedByIdIn(masterIdSet).stream()
+                        .sorted(Comparator.comparing(MasterProduct::getId))
+                        .toList();
+        Map<Long, Map<Long, Map<Long, Integer>>> before = snapshots(masters);
+        Map<Long, Map<Long, List<Long>>> targets = transactionTemplate.execute(status -> {
+            masters.forEach(master -> masterStockRecalculator.lockComponents(master.getId()));
+            salePauseWriter.clearOptions(ids);
+            Map<Long, Map<Long, List<Long>>> moved = new LinkedHashMap<>();
+            for (MasterProduct master : masters) {
+                Long id = master.getId();
+                if (master.getStockMode() == MasterStockMode.ACTUAL) {
+                    masterStockRecalculator.writeOptionStocks(id);
+                } else {
+                    masterStockRecalculator.writeStockState(id);
+                }
+                moved.put(id, masterStockRecalculator.changedSince(before.get(id), id));
+            }
+            return moved;
+        });
+        return new MasterStockBatchResponse(masters.stream()
+                .map(master -> MasterStockResult.of(master, null, push(targets.get(master.getId()))))
+                .toList());
     }
 
     // ---------------------------------------------------------------- helpers
@@ -328,35 +385,26 @@ public class MasterStockServiceImpl implements MasterStockService {
                 .orElseThrow(() -> new ResourceNotFoundException("MasterProduct", id));
     }
 
+    /** The listing must be this master's (else 404). */
+    private ProductListing requireMasterListing(Long masterId, Long listingId) {
+        return productListingRepository.findScopedById(listingId)
+                .filter(found -> found.getMasterProduct() != null && masterId.equals(found.getMasterProduct().getId()))
+                .orElseThrow(() -> new ResourceNotFoundException("ProductListing", listingId));
+    }
+
+    /** Scalar read of the sold-out state (FEATURE_2612_04 — the managed entity may be stale); no row or null = null. */
+    private Map<Long, String> stockStates(Collection<Long> ids) {
+        Map<Long, String> states = new HashMap<>();
+        for (Object[] row : masterProductRepository.findStockStatesByIdIn(ids)) {
+            states.put((Long) row[0], row[1] == null ? null : ((MasterStockState) row[1]).name());
+        }
+        return states;
+    }
+
     private Map<Long, Map<Long, Map<Long, Integer>>> snapshots(List<MasterProduct> masters) {
         Map<Long, Map<Long, Map<Long, Integer>>> before = new HashMap<>();
         masters.forEach(master -> before.put(master.getId(), masterStockRecalculator.snapshot(master.getId())));
         return before;
-    }
-
-    /**
-     * Units must name every component product once — no more, no less (else {@code UNITS_MISMATCH}).
-     *
-     * @return product id → unit stock
-     */
-    private Map<Long, Integer> requireUnits(Long masterId, List<MasterUnitInput> units) {
-        if (units == null || units.isEmpty()) {
-            throw new IllegalArgumentException(UNITS_MISMATCH);
-        }
-        Map<Long, Integer> byProduct = new LinkedHashMap<>();
-        for (MasterUnitInput unit : units) {
-            if (unit.getProductId() == null || byProduct.put(unit.getProductId(), unit.getUnitStock()) != null
-                    || unit.getUnitStock() == null) {
-                throw new IllegalArgumentException(UNITS_MISMATCH);
-            }
-        }
-        Set<Long> componentIds = componentRepository.findByMasterProductId(masterId).stream()
-                .map(component -> component.getProduct().getId())
-                .collect(Collectors.toCollection(HashSet::new));
-        if (!componentIds.equals(byProduct.keySet())) {
-            throw new IllegalArgumentException(UNITS_MISMATCH);
-        }
-        return byProduct;
     }
 
     /** Every channel option of every listing of the master — switched-off ones included. */
@@ -392,25 +440,6 @@ public class MasterStockServiceImpl implements MasterStockService {
                 .toList();
         if (!changed.isEmpty()) {
             productListingOptionRepository.saveAll(changed);
-        }
-    }
-
-    /** Writes the requested unit stock into the component rows (only the ones that differ are saved). */
-    private void writeUnits(Long masterId, Map<Long, Integer> units) {
-        for (MasterProductComponent component : componentRepository.findByMasterProductId(masterId)) {
-            Integer value = units.get(component.getProduct().getId());
-            if (!Objects.equals(component.getUnitStock(), value)) {
-                componentRepository.save(component.toBuilder().unitStock(value).build());
-            }
-        }
-    }
-
-    /** D38: every component unit stock 0. */
-    private void zeroUnits(Long masterId) {
-        for (MasterProductComponent component : componentRepository.findByMasterProductId(masterId)) {
-            if (!isZero(component.getUnitStock())) {
-                componentRepository.save(component.toBuilder().unitStock(0).build());
-            }
         }
     }
 

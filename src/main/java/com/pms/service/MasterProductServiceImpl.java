@@ -39,6 +39,7 @@ import com.pms.dto.response.MasterProductByAnyComponentResponse;
 import com.pms.dto.response.MasterProductByComponentsResponse;
 import com.pms.dto.response.MasterProductResponse;
 import com.pms.dto.response.MasterStockStateCountsResponse;
+import com.pms.dto.response.SellerStockLine;
 import com.pms.exception.ValidationException;
 import com.pms.exception.ResourceNotFoundException;
 import com.pms.repository.CarrierRateRepository;
@@ -75,6 +76,7 @@ import com.pms.service.masterstock.MasterChannelStocks;
 import com.pms.service.masterstock.MasterShortageReader;
 import com.pms.service.masterstock.MasterStockRecalculator;
 import com.pms.service.masterstock.NewChannelOptionStock;
+import com.pms.service.masterstock.ProductStockReader;
 import com.pms.service.masterstock.SalePauseWriter;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
@@ -160,6 +162,7 @@ public class MasterProductServiceImpl implements MasterProductService {
     /** FEATURE_2612_03 / R10 · R17: product stock → option stock and the master component lock (FEATURE_2612_13 / R1). */
     private final MasterStockRecalculator masterStockRecalculator;
     private final SalePauseWriter salePauseWriter;
+    private final ProductStockReader productStockReader;
     private final NewChannelOptionStock newChannelOptionStock;
     /** FEATURE_2612_03 / D47 ② · D55: shortage reads (list/detail n, composition-change delete). */
     private final MasterShortageReader masterShortageReader;
@@ -1898,6 +1901,11 @@ public class MasterProductServiceImpl implements MasterProductService {
                 : productRepository.findAllById(productIds).stream()
                         .collect(Collectors.toMap(Product::getId, p -> p));
 
+        // FEATURE_2612_13 / D32 · D80 ②: the stored product numbers, read once for every component.
+        List<Long> componentProductIds = components.stream().map(c -> c.getProduct().getId()).toList();
+        Map<Long, Integer> integratedStocks = productStockReader.integratedStocks(componentProductIds);
+        Map<Long, List<SellerStockLine>> sellerStocks = productStockReader.sellerStocks(componentProductIds);
+
         List<MasterProductResponse.Component> componentResponses = components.stream()
                 .map(c -> {
                     Product p = productsById.get(c.getProduct().getId());
@@ -1908,7 +1916,10 @@ public class MasterProductServiceImpl implements MasterProductService {
                             .productName(p == null ? null : p.getProductName())
                             .netContent(p == null ? null : p.getNetContent())
                             .netContentUnit(p == null ? null : p.getNetContentUnit())
-                            .unitStock(c.getUnitStock())
+                            .unitStock(integratedStocks.get(c.getProduct().getId()))
+                            .actualStock(p != null && p.isActualStock())
+                            .perSeller(p != null && p.isStockPerSeller())
+                            .sellerStocks(sellerStocks.getOrDefault(c.getProduct().getId(), List.of()))
                             .shortUnits(shortUnitsByProduct.getOrDefault(c.getProduct().getId(), 0))
                             .build();
                 })
@@ -1956,6 +1967,7 @@ public class MasterProductServiceImpl implements MasterProductService {
                 .components(componentResponses)
                 .options(optionResponses)
                 .stockMode(master.getStockMode())
+                .stockState(master.getStockState() == null ? null : master.getStockState().name())
                 .shortageUnits(shortUnitsByProduct.values().stream().mapToInt(Integer::intValue).sum())
                 .build();
     }

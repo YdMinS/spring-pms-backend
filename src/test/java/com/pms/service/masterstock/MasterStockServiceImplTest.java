@@ -9,14 +9,15 @@ import com.pms.domain.Platform;
 import com.pms.domain.Product;
 import com.pms.domain.ProductListing;
 import com.pms.domain.ProductListingOption;
-import com.pms.dto.request.MasterChannelReleaseRequest;
-import com.pms.dto.request.MasterStockModeRequest;
-import com.pms.dto.request.MasterUnitInput;
-import com.pms.dto.request.MasterUnitStockRequest;
+import com.pms.domain.SalePause;
+import com.pms.domain.Seller;
 import com.pms.dto.response.MasterStockBatchResponse;
 import com.pms.dto.response.MasterStockResult;
-import com.pms.dto.response.MasterUnitStockResponse;
-import com.pms.dto.response.StockBalanceView;
+import com.pms.dto.response.ReleasePreviewResponse;
+import com.pms.dto.response.SellerStockLine;
+import com.pms.dto.response.SoldOutPreviewResponse;
+import com.pms.dto.response.StockWarningLine;
+import com.pms.dto.response.RelatedMasterLine;
 import com.pms.exception.MasterStockStateChangedException;
 import com.pms.exception.ResourceNotFoundException;
 import com.pms.repository.MasterProductComponentRepository;
@@ -24,10 +25,8 @@ import com.pms.repository.MasterProductOptionRepository;
 import com.pms.repository.MasterProductRepository;
 import com.pms.repository.ProductListingOptionRepository;
 import com.pms.repository.ProductListingRepository;
-import com.pms.service.PurchaseSettingService;
 import com.pms.service.listing.ChannelStockPushService;
 import com.pms.service.listing.StockPushLine;
-import com.pms.service.stock.StockLedgerService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -39,10 +38,12 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -55,8 +56,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 /**
- * FEATURE_2612_03 / PLAN §3-5: the saves of E1~E6 per stock mode and sold-out state (R3~R8), the 400/404 rules and the
- * result counting. Option stock recalculation itself is {@link MasterStockRecalculatorTest}'s job — here it is a mock.
+ * FEATURE_2612_03 / PLAN §3-5: the saves of E1 · E2 · E6 per stock mode and sold-out state, the 400/404 rules and the
+ * result counting. FEATURE_2612_13: the ACTUAL pauses (E1 · E2 · E6 · E7 · E14) and the previews (E1P · E2P). Option stock recalculation itself is {@link MasterStockRecalculatorTest}'s job — here it is a mock.
  */
 @ExtendWith(MockitoExtension.class)
 class MasterStockServiceImplTest {
@@ -66,9 +67,9 @@ class MasterStockServiceImplTest {
     @Mock private MasterProductOptionRepository optionRepository;
     @Mock private ProductListingRepository productListingRepository;
     @Mock private ProductListingOptionRepository productListingOptionRepository;
-    @Mock private StockLedgerService stockLedgerService;
-    @Mock private PurchaseSettingService purchaseSettingService;
     @Mock private MasterStockRecalculator masterStockRecalculator;
+    @Mock private SalePauseWriter salePauseWriter;
+    @Mock private ProductStockReader productStockReader;
     @Mock private ChannelStockPushService channelStockPushService;
     @Mock private TransactionTemplate transactionTemplate;
     @InjectMocks private MasterStockServiceImpl service;
@@ -108,8 +109,17 @@ class MasterStockServiceImplTest {
                 .unitStock(unitStock).build();
     }
 
-    private static MasterUnitInput unit(Long productId, int unitStock) {
-        return MasterUnitInput.builder().productId(productId).unitStock(unitStock).build();
+    private static ProductListingOption paused(Long id, SalePause pause) {
+        return channel(id, true, null).toBuilder().salePause(pause).build();
+    }
+
+    private static Product product(Long id, boolean actual, boolean perSeller) {
+        return Product.builder().id(id).productName("물품" + id).actualStock(actual).stockPerSeller(perSeller).build();
+    }
+
+    private static MasterProductComponent component(MasterProduct master, Product product) {
+        return MasterProductComponent.builder().id(master.getId() * 100 + product.getId()).masterProduct(master)
+                .product(product).build();
     }
 
     private void givenMaster(MasterProduct master) {
@@ -132,13 +142,13 @@ class MasterStockServiceImplTest {
         lenient().when(masterStockRecalculator.isSoldOut(1L)).thenReturn(soldOut);
     }
 
-    /** listing id → its channel options, all belonging to master 1. */
+    /** listing id → its channel options, all belonging to {@code master}. */
     private void givenListings(MasterProduct master, Map<Long, List<ProductListingOption>> optionsByListing) {
         List<ProductListing> listings = optionsByListing.keySet().stream().sorted()
                 .map(id -> ProductListing.builder().id(id).platform(Platform.COUPANG).name("셀" + id)
                         .masterProduct(master).build())
                 .toList();
-        lenient().when(productListingRepository.findByMasterProductId(1L)).thenReturn(listings);
+        lenient().when(productListingRepository.findByMasterProductId(master.getId())).thenReturn(listings);
         listings.forEach(listing -> {
             lenient().when(productListingRepository.findScopedById(listing.getId())).thenReturn(Optional.of(listing));
             lenient().when(productListingOptionRepository.findByProductListingId(listing.getId()))
@@ -168,14 +178,6 @@ class MasterStockServiceImplTest {
         return saved;
     }
 
-    private Map<Long, Integer> savedUnits() {
-        ArgumentCaptor<MasterProductComponent> captor = ArgumentCaptor.forClass(MasterProductComponent.class);
-        verify(componentRepository, atLeast(0)).save(captor.capture());
-        Map<Long, Integer> saved = new HashMap<>();
-        captor.getAllValues().forEach(c -> saved.put(c.getProduct().getId(), c.getUnitStock()));
-        return saved;
-    }
-
     private MasterStockMode savedMode() {
         ArgumentCaptor<MasterProduct> captor = ArgumentCaptor.forClass(MasterProduct.class);
         verify(masterProductRepository).save(captor.capture());
@@ -199,18 +201,16 @@ class MasterStockServiceImplTest {
     }
 
     @Test
-    void testSoldOutActualZeroesOptionsAndUnitsOnly() {
-        MasterProduct master = master(1L, MasterStockMode.ACTUAL);
+    void testSoldOutActualPausesWithoutTouchingNumbers() {
+        MasterProduct master = master(7L, MasterStockMode.ACTUAL);
         givenMaster(master);
-        givenOptions(option(100L, 3));
-        givenComponents(component(10L, 3));
-        givenListings(master, Map.of(5L, List.of(channel(50L, true, null))));
+        givenListings(master, Map.of(70L, List.of(channel(700L, true, null), paused(701L, SalePause.CHANNEL))));
 
-        service.soldOut(List.of(1L));
+        service.soldOut(List.of(7L));
 
-        assertThat(savedOptions()).containsEntry(100L, 0);
-        assertThat(savedUnits()).containsEntry(10L, 0);
-        verify(productListingOptionRepository, never()).save(any());
+        verify(salePauseWriter).pauseMaster(7L);
+        verify(masterStockRecalculator).writeStockState(7L);
+        verify(optionRepository, never()).save(any());
         verify(productListingOptionRepository, never()).saveAll(any());
     }
 
@@ -232,7 +232,7 @@ class MasterStockServiceImplTest {
         givenOptions(option(100L, 0));
         givenListings(master, Map.of(5L, List.of(channel(50L, true, 0), channel(51L, false, 0))));
 
-        service.release(List.of(1L));
+        service.release(List.of(1L), false);
 
         Map<Long, Integer> options = savedOptions();
         assertThat(options).containsKey(100L);
@@ -245,24 +245,33 @@ class MasterStockServiceImplTest {
     }
 
     @Test
-    void testReleaseActualSwitchesToAlwaysStockedAndClears() {
-        MasterProduct master = soldOutMaster(1L, MasterStockMode.ACTUAL);
+    void testReleaseActualClearsMasterPauseKeepsChannelPause() {
+        MasterProduct master = soldOutMaster(7L, MasterStockMode.ACTUAL);
         givenMaster(master);
-        givenOptions(option(100L, 0));
-        givenComponents(component(10L, 4));
-        givenListings(master, Map.of(5L, List.of(channel(50L, true, null), channel(51L, false, 0))));
+        givenListings(master, Map.of(70L, List.of(
+                paused(700L, SalePause.MASTER_SOLD_OUT), paused(701L, SalePause.CHANNEL))));
 
-        MasterStockBatchResponse response = service.release(List.of(1L));
+        MasterStockBatchResponse response = service.release(List.of(7L), false);
 
-        Map<Long, Integer> options = savedOptions();
-        assertThat(options).containsKey(100L);
-        assertThat(options.get(100L)).isNull();
-        Map<Long, Integer> channels = savedChannels();
-        assertThat(channels).containsKey(51L).doesNotContainKey(50L);
-        assertThat(channels.get(51L)).isNull();
-        assertThat(savedMode()).isEqualTo(MasterStockMode.ALWAYS_STOCKED);
-        verify(componentRepository, never()).save(any());
+        InOrder order = inOrder(salePauseWriter, masterStockRecalculator);
+        order.verify(salePauseWriter).clearMaster(7L, EnumSet.of(SalePause.MASTER_SOLD_OUT));
+        order.verify(masterStockRecalculator).writeOptionStocks(7L);
+        verify(masterProductRepository, never()).save(any());
+        verify(productListingOptionRepository, never()).saveAll(any());
         assertThat(response.results().get(0).notice()).isNull();
+    }
+
+    @Test
+    void testReleaseActualRevivesChannelPause() {
+        MasterProduct master = soldOutMaster(7L, MasterStockMode.ACTUAL);
+        givenMaster(master);
+        givenListings(master, Map.of(70L, List.of(
+                paused(700L, SalePause.MASTER_SOLD_OUT), paused(701L, SalePause.CHANNEL))));
+
+        service.release(List.of(7L), true);
+
+        verify(salePauseWriter).clearMaster(7L, EnumSet.allOf(SalePause.class));
+        verify(masterStockRecalculator).writeOptionStocks(7L);
     }
 
     @Test
@@ -273,7 +282,7 @@ class MasterStockServiceImplTest {
                 new Object[] {1L, MasterStockState.SOLD_OUT}, new Object[] {2L, MasterStockState.PARTIAL}));
         givenOptions(option(100L, 0));
 
-        assertThatThrownBy(() -> service.release(List.of(1L, 2L)))
+        assertThatThrownBy(() -> service.release(List.of(1L, 2L), false))
                 .isInstanceOf(MasterStockStateChangedException.class)
                 .hasMessage("그 사이 품절 상태가 바뀐 마스터가 있어 아무것도 바꾸지 않았습니다. 새로 불러온 뒤 다시 골라 주세요.");
         verify(optionRepository, never()).save(any());
@@ -318,230 +327,7 @@ class MasterStockServiceImplTest {
         assertThat(response.results()).extracting(MasterStockResult::masterId).containsExactly(2L, 1L);
     }
 
-    // ---- E3 ----
-
-    @Test
-    void testGetUnitStocksSumsPositiveSellerBalances() {
-        givenMaster(master(1L, MasterStockMode.ACTUAL));
-        given(purchaseSettingService.isStockLinked()).willReturn(true);
-        given(componentRepository.findWithProductByMasterProductIdIn(List.of(1L))).willReturn(List.of(component(10L, 2)));
-        given(stockLedgerService.balances(10L, null, null)).willReturn(List.of(
-                new StockBalanceView(10L, "물품10", null, 1L, "판매자1", 3),
-                new StockBalanceView(10L, "물품10", null, 2L, "판매자2", -2),
-                new StockBalanceView(10L, "물품10", null, null, null, 5),
-                new StockBalanceView(10L, "물품10", null, 3L, "판매자3", 4)));
-
-        MasterUnitStockResponse response = service.getUnitStocks(1L);
-
-        assertThat(response.components().get(0).balance()).isEqualTo(7L);
-    }
-
-    @Test
-    void testGetUnitStocksBalanceNullWhenStockLinkOff() {
-        givenMaster(master(1L, MasterStockMode.ACTUAL));
-        given(purchaseSettingService.isStockLinked()).willReturn(false);
-        given(componentRepository.findWithProductByMasterProductIdIn(List.of(1L))).willReturn(List.of(component(10L, 2)));
-
-        MasterUnitStockResponse response = service.getUnitStocks(1L);
-
-        assertThat(response.components().get(0).balance()).isNull();
-        verify(stockLedgerService, never()).balances(any(), any(), any());
-    }
-
-    // ---- E4 ----
-
-    @Test
-    void testSaveUnitStocksRejectsAlwaysStockedMaster() {
-        givenMaster(master(1L, MasterStockMode.ALWAYS_STOCKED));
-
-        assertThatThrownBy(() -> service.saveUnitStocks(1L, new MasterUnitStockRequest(List.of(unit(10L, 4)), false)))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessage("실제 재고 모드 마스터만 낱개 재고를 넣을 수 있습니다");
-    }
-
-    @Test
-    void testSaveUnitStocksRejectsUnitsNotMatchingComponents() {
-        givenMaster(master(1L, MasterStockMode.ACTUAL));
-        givenComponents(component(10L, 0), component(20L, 0));
-
-        assertThatThrownBy(() -> service.saveUnitStocks(1L, new MasterUnitStockRequest(List.of(unit(10L, 5)), false)))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessage("구성상품마다 낱개 재고를 넣어야 합니다");
-        verify(componentRepository, never()).save(any());
-    }
-
-    @Test
-    void testSaveUnitStocksWithReleaseClearsChannelZeros() {
-        MasterProduct master = soldOutMaster(1L, MasterStockMode.ACTUAL);
-        givenMaster(master);
-        givenComponents(component(10L, 0));
-        givenListings(master, Map.of(5L, List.of(channel(50L, true, 0), channel(52L, true, null))));
-
-        service.saveUnitStocks(1L, new MasterUnitStockRequest(List.of(unit(10L, 4)), true));
-
-        assertThat(savedUnits()).containsEntry(10L, 4);
-        Map<Long, Integer> channels = savedChannels();
-        assertThat(channels).containsKey(50L).doesNotContainKey(52L);
-        assertThat(channels.get(50L)).isNull();
-        verify(masterStockRecalculator).writeOptionStocks(1L);
-        verify(masterProductRepository, never()).save(any());
-    }
-
-    @Test
-    void testSaveUnitStocksReleaseSwitchesAlwaysStockedToActual() {
-        MasterProduct master = soldOutMaster(1L, MasterStockMode.ALWAYS_STOCKED);
-        givenMaster(master);
-        givenComponents(component(10L, null));
-        givenListings(master, Map.of(5L, List.of(
-                channel(50L, true, 0), channel(52L, true, null), channel(53L, false, 0))));
-
-        service.saveUnitStocks(1L, new MasterUnitStockRequest(List.of(unit(10L, 4)), true));
-
-        assertThat(savedMode()).isEqualTo(MasterStockMode.ACTUAL);
-        assertThat(savedUnits()).containsEntry(10L, 4);
-        Map<Long, Integer> channels = savedChannels();
-        assertThat(channels).containsKeys(50L, 53L).doesNotContainKey(52L);
-        assertThat(channels.get(50L)).isNull();
-        assertThat(channels.get(53L)).isNull();
-        InOrder order = inOrder(masterProductRepository, masterStockRecalculator);
-        order.verify(masterProductRepository).save(any());
-        order.verify(masterStockRecalculator).writeOptionStocks(1L);
-    }
-
-    @Test
-    void testSaveUnitStocksReleaseRejectsMasterNoLongerSoldOut() {
-        givenMaster(master(1L, MasterStockMode.ACTUAL));
-        givenComponents(component(10L, 0));
-
-        assertThatThrownBy(() -> service.saveUnitStocks(1L, new MasterUnitStockRequest(List.of(unit(10L, 4)), true)))
-                .isInstanceOf(MasterStockStateChangedException.class);
-        verify(componentRepository, never()).save(any());
-        verify(masterProductRepository, never()).save(any());
-    }
-
-    @Test
-    void testSaveUnitStocksLocksBeforeSaving() {
-        givenMaster(master(1L, MasterStockMode.ACTUAL));
-        givenComponents(component(10L, 0));
-
-        service.saveUnitStocks(1L, new MasterUnitStockRequest(List.of(unit(10L, 4)), false));
-
-        InOrder order = inOrder(masterStockRecalculator, componentRepository);
-        order.verify(masterStockRecalculator).lockComponents(1L);
-        order.verify(componentRepository).save(any());
-    }
-
-    // ---- E5 ----
-
-    @Test
-    void testChangeStockModeRejectsSameMode() {
-        givenMaster(master(1L, MasterStockMode.ALWAYS_STOCKED));
-
-        assertThatThrownBy(() -> service.changeStockMode(1L,
-                new MasterStockModeRequest(MasterStockMode.ALWAYS_STOCKED, null)))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessage("이미 그 재고 관리 방식입니다");
-    }
-
-    @Test
-    void testChangeToActualWhileSoldOutClearsChannelsAndZeroesUnits() {
-        MasterProduct master = master(1L, MasterStockMode.ALWAYS_STOCKED);
-        givenMaster(master);
-        givenOptions(option(100L, 0));
-        givenSoldOut(true);
-        givenComponents(component(10L, null));
-        givenListings(master, Map.of(5L, List.of(
-                channel(50L, true, 0), channel(51L, false, 0), channel(53L, true, 30))));
-
-        service.changeStockMode(1L, new MasterStockModeRequest(MasterStockMode.ACTUAL, null));
-
-        assertThat(savedMode()).isEqualTo(MasterStockMode.ACTUAL);
-        assertThat(savedUnits()).containsEntry(10L, 0);
-        Map<Long, Integer> channels = savedChannels();
-        assertThat(channels).containsKeys(50L, 51L, 53L);
-        assertThat(channels.values()).containsOnlyNulls();
-        verify(optionRepository, never()).save(any());
-    }
-
-    @Test
-    void testChangeToActualKeepsChannelZeroAndClearsNumbers() {
-        MasterProduct master = master(1L, MasterStockMode.ALWAYS_STOCKED);
-        givenMaster(master);
-        givenOptions(option(100L, null), option(101L, 0));
-        givenSoldOut(false);
-        givenComponents(component(10L, null));
-        givenListings(master, Map.of(5L, List.of(
-                channel(50L, true, 0), channel(53L, true, 30), channel(51L, false, 7))));
-
-        service.changeStockMode(1L, new MasterStockModeRequest(MasterStockMode.ACTUAL, List.of(unit(10L, 4))));
-
-        assertThat(savedUnits()).containsEntry(10L, 4);
-        Map<Long, Integer> channels = savedChannels();
-        assertThat(channels).containsKey(53L).doesNotContainKeys(50L, 51L);
-        assertThat(channels.get(53L)).isNull();
-        verify(masterStockRecalculator).writeOptionStocks(1L);
-    }
-
-    @Test
-    void testChangeToActualRequiresUnitsWhenNotSoldOut() {
-        givenMaster(master(1L, MasterStockMode.ALWAYS_STOCKED));
-        givenOptions(option(100L, null));
-        givenSoldOut(false);
-
-        assertThatThrownBy(() -> service.changeStockMode(1L, new MasterStockModeRequest(MasterStockMode.ACTUAL, null)))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessage("구성상품마다 낱개 재고를 넣어야 합니다");
-    }
-
-    @Test
-    void testChangeToAlwaysStockedWhileSoldOutZeroesEmptyChannels() {
-        MasterProduct master = master(1L, MasterStockMode.ACTUAL);
-        givenMaster(master);
-        givenOptions(option(100L, 0));
-        givenSoldOut(true);
-        givenListings(master, Map.of(5L, List.of(channel(50L, true, null), channel(51L, false, null))));
-
-        service.changeStockMode(1L, new MasterStockModeRequest(MasterStockMode.ALWAYS_STOCKED, null));
-
-        assertThat(savedChannels()).containsEntry(50L, 0).containsEntry(51L, 0);
-        assertThat(savedMode()).isEqualTo(MasterStockMode.ALWAYS_STOCKED);
-    }
-
-    @Test
-    void testChangeToAlwaysStockedClearsOptionNumbers() {
-        givenMaster(master(1L, MasterStockMode.ACTUAL));
-        givenOptions(option(100L, 4), option(101L, 0));
-        givenSoldOut(false);
-
-        service.changeStockMode(1L, new MasterStockModeRequest(MasterStockMode.ALWAYS_STOCKED, null));
-
-        Map<Long, Integer> options = savedOptions();
-        assertThat(options).containsKeys(100L, 101L);
-        assertThat(options.values()).containsOnlyNulls();
-        verify(productListingOptionRepository, never()).saveAll(any());
-    }
-
     // ---- E6 ----
-
-    @Test
-    void testReleaseChannelActualSoldOutZeroesOtherEmptyLinkedChannels() {
-        MasterProduct master = soldOutMaster(1L, MasterStockMode.ACTUAL);
-        givenMaster(master);
-        givenOptions(option(100L, 0));
-        givenSoldOut(true);
-        givenComponents(component(10L, 0));
-        givenListings(master, Map.of(
-                5L, List.of(channel(50L, true, 0)),
-                6L, List.of(channel(60L, true, null), channel(61L, false, null), channel(62L, true, 0))));
-
-        service.releaseChannel(1L, 5L, new MasterChannelReleaseRequest(List.of(unit(10L, 4))));
-
-        Map<Long, Integer> channels = savedChannels();
-        assertThat(channels).containsEntry(60L, 0).containsKey(50L).doesNotContainKeys(61L, 62L);
-        assertThat(channels.get(50L)).isNull();
-        assertThat(savedUnits()).containsEntry(10L, 4);
-        verify(masterStockRecalculator).writeOptionStocks(1L);
-    }
 
     @Test
     void testReleaseChannelAlwaysStockedSoldOutClearsMasterAndThisListing() {
@@ -551,7 +337,7 @@ class MasterStockServiceImplTest {
         givenSoldOut(true);
         givenListings(master, Map.of(5L, List.of(channel(50L, true, 0)), 6L, List.of(channel(60L, true, 0))));
 
-        service.releaseChannel(1L, 5L, null);
+        service.releaseChannel(1L, 5L);
 
         Map<Long, Integer> options = savedOptions();
         assertThat(options).containsKey(100L);
@@ -571,7 +357,7 @@ class MasterStockServiceImplTest {
                 5L, List.of(channel(50L, true, 0)),
                 6L, List.of(channel(60L, true, null), channel(61L, false, null))));
 
-        service.releaseChannel(1L, 5L, null);
+        service.releaseChannel(1L, 5L);
 
         Map<Long, Integer> channels = savedChannels();
         assertThat(channels).containsEntry(60L, 0).containsKey(50L).doesNotContainKey(61L);
@@ -588,7 +374,7 @@ class MasterStockServiceImplTest {
         givenSoldOut(false);
         givenListings(master, Map.of(5L, List.of(channel(50L, true, 0))));
 
-        service.releaseChannel(1L, 5L, null);
+        service.releaseChannel(1L, 5L);
 
         Map<Long, Integer> channels = savedChannels();
         assertThat(channels).containsKey(50L);
@@ -604,7 +390,7 @@ class MasterStockServiceImplTest {
         givenSoldOut(false);
         givenListings(master, Map.of(5L, List.of(channel(50L, true, 0), channel(51L, true, 3))));
 
-        assertThatThrownBy(() -> service.releaseChannel(1L, 5L, null))
+        assertThatThrownBy(() -> service.releaseChannel(1L, 5L))
                 .isInstanceOf(MasterStockStateChangedException.class);
         verify(productListingOptionRepository, never()).saveAll(any());
     }
@@ -616,25 +402,158 @@ class MasterStockServiceImplTest {
         givenSoldOut(true);
         givenListings(master, Map.of(5L, List.of(channel(50L, true, 0))));
 
-        assertThatThrownBy(() -> service.releaseChannel(1L, 5L, null))
+        assertThatThrownBy(() -> service.releaseChannel(1L, 5L))
                 .isInstanceOf(MasterStockStateChangedException.class);
         verify(productListingOptionRepository, never()).saveAll(any());
         verify(optionRepository, never()).save(any());
     }
 
     @Test
-    void testReleaseChannelAllowsSoldOutActualMasterWithEmptyChannel() {
-        MasterProduct master = soldOutMaster(1L, MasterStockMode.ACTUAL);
+    void testReleaseChannelActualWithoutPauseIsConflict() {
+        MasterProduct master = master(7L, MasterStockMode.ACTUAL);
         givenMaster(master);
-        givenOptions(option(100L, 0));
-        givenSoldOut(true);
-        givenComponents(component(10L, 0));
-        givenListings(master, Map.of(5L, List.of(channel(50L, true, null))));
+        givenListings(master, Map.of(70L, List.of(channel(700L, true, null))));
 
-        service.releaseChannel(1L, 5L, new MasterChannelReleaseRequest(List.of(unit(10L, 4))));
+        assertThatThrownBy(() -> service.releaseChannel(7L, 70L))
+                .isInstanceOf(MasterStockStateChangedException.class);
+        verify(salePauseWriter, never()).clearListing(any());
+    }
 
-        assertThat(savedUnits()).containsEntry(10L, 4);
-        verify(masterStockRecalculator).writeOptionStocks(1L);
+    @Test
+    void testReleaseChannelActualClearsOnlyThisListing() {
+        MasterProduct master = master(7L, MasterStockMode.ACTUAL);
+        givenMaster(master);
+        givenListings(master, Map.of(
+                70L, List.of(paused(700L, SalePause.MASTER_SOLD_OUT)),
+                71L, List.of(paused(710L, SalePause.MASTER_SOLD_OUT))));
+
+        service.releaseChannel(7L, 70L);
+
+        verify(salePauseWriter).clearListing(70L);
+        verify(salePauseWriter, never()).clearListing(71L);
+        verify(productListingOptionRepository, never()).saveAll(any());
+        verify(masterStockRecalculator).writeOptionStocks(7L);
+    }
+
+    // ---- E7 ----
+
+    @Test
+    void testPauseChannelActualWritesChannelPause() {
+        MasterProduct master = master(7L, MasterStockMode.ACTUAL);
+        givenMaster(master);
+        givenListings(master, Map.of(70L, List.of(channel(700L, true, null),
+                paused(701L, SalePause.MASTER_SOLD_OUT),
+                channel(702L, true, null).toBuilder().active(false).build())));
+
+        service.pauseChannel(7L, 70L);
+
+        InOrder order = inOrder(masterStockRecalculator, salePauseWriter);
+        order.verify(masterStockRecalculator).lockComponents(7L);
+        order.verify(salePauseWriter).pauseListing(70L);
+        order.verify(masterStockRecalculator).writeStockState(7L);
+    }
+
+    @Test
+    void testPauseChannelRejectsAlwaysStocked() {
+        givenMaster(master(7L, MasterStockMode.ALWAYS_STOCKED));
+
+        assertThatThrownBy(() -> service.pauseChannel(7L, 70L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("실제 재고 마스터만 판매채널을 일시 정지할 수 있습니다");
+        verify(salePauseWriter, never()).pauseListing(any());
+    }
+
+    // ---- E1P · E2P ----
+
+    @Test
+    void testSoldOutPreviewWarnsPositiveStocks() {
+        MasterProduct master = master(7L, MasterStockMode.ACTUAL);
+        givenMaster(master);
+        Product integrated = product(10L, true, false);
+        Product off = product(20L, false, false);
+        Product perSeller = product(30L, true, true);
+        given(componentRepository.findWithProductByMasterProductIdIn(Set.of(7L))).willReturn(List.of(
+                component(master, integrated), component(master, off), component(master, perSeller)));
+        given(productStockReader.integratedStocks(any())).willReturn(Map.of(10L, 40));
+        given(productStockReader.sellerStocks(any())).willReturn(Map.of(30L, List.of(
+                new SellerStockLine(1L, "판매자1", 3), new SellerStockLine(2L, "판매자2", 0))));
+        given(componentRepository.findMasterIdsContainingAny(any())).willReturn(List.of(7L));
+
+        SoldOutPreviewResponse response = service.soldOutPreview(List.of(7L));
+
+        assertThat(response.stockWarnings()).containsExactly(
+                new StockWarningLine(10L, "물품10", null, 40),
+                new StockWarningLine(30L, "물품30", "판매자1", 3));
+        assertThat(response.relatedMasters()).isEmpty();
+    }
+
+    @Test
+    void testSoldOutPreviewListsRelatedMasters() {
+        MasterProduct master7 = master(7L, MasterStockMode.ACTUAL);
+        MasterProduct master8 = master(8L, MasterStockMode.ACTUAL);
+        MasterProduct master9 = master(9L, MasterStockMode.ACTUAL);
+        givenMaster(master7);
+        Product shared = product(10L, true, false);
+        given(componentRepository.findWithProductByMasterProductIdIn(Set.of(7L)))
+                .willReturn(List.of(component(master7, shared)));
+        given(productStockReader.integratedStocks(any())).willReturn(Map.of());
+        given(productStockReader.sellerStocks(any())).willReturn(Map.of());
+        given(componentRepository.findMasterIdsContainingAny(any())).willReturn(List.of(9L, 7L, 8L));
+        given(masterProductRepository.findScopedByIdIn(List.of(8L, 9L))).willReturn(List.of(master9, master8));
+        given(componentRepository.findWithProductByMasterProductIdIn(List.of(8L, 9L))).willReturn(List.of(
+                component(master8, shared), component(master8, product(20L, false, false)), component(master9, shared)));
+        given(masterProductRepository.findStockStatesByIdIn(List.of(8L, 9L))).willReturn(List.of(
+                new Object[] {8L, MasterStockState.IN_STOCK}, new Object[] {9L, MasterStockState.SOLD_OUT}));
+
+        SoldOutPreviewResponse response = service.soldOutPreview(List.of(7L));
+
+        assertThat(response.relatedMasters()).containsExactly(
+                new RelatedMasterLine(8L, "생수", "ACTUAL", List.of("물품10"), "IN_STOCK"),
+                new RelatedMasterLine(9L, "생수", "ACTUAL", List.of("물품10"), "SOLD_OUT"));
+    }
+
+    @Test
+    void testReleasePreviewListsChannelPausedListings() {
+        MasterProduct master = master(7L, MasterStockMode.ACTUAL);
+        givenMaster(master);
+        Seller seller = Seller.builder().id(1L).sellerName("판매자1").build();
+        ProductListing listing70 = ProductListing.builder().id(70L).platform(Platform.COUPANG).name("셀70")
+                .masterProduct(master).seller(seller).build();
+        ProductListing listing71 = ProductListing.builder().id(71L).platform(Platform.COUPANG).name("셀71")
+                .masterProduct(master).seller(seller).build();
+        given(productListingRepository.findWithSellerByMasterProductIdIn(List.of(7L)))
+                .willReturn(List.of(listing71, listing70));
+        given(productListingOptionRepository.findByProductListingId(70L))
+                .willReturn(List.of(paused(700L, SalePause.CHANNEL)));
+        given(productListingOptionRepository.findByProductListingId(71L))
+                .willReturn(List.of(paused(710L, SalePause.MASTER_SOLD_OUT)));
+
+        ReleasePreviewResponse response = service.releasePreview(List.of(7L));
+
+        assertThat(response.channelPauses()).hasSize(1);
+        assertThat(response.channelPauses().get(0).listingId()).isEqualTo(70L);
+        assertThat(response.channelPauses().get(0).sellerName()).isEqualTo("판매자1");
+        assertThat(response.channelPauses().get(0).platform()).isEqualTo("COUPANG");
+    }
+
+    // ---- E14 ----
+
+    @Test
+    void testClearSalePausesRecomputesActualMasters() {
+        MasterProduct master = master(7L, MasterStockMode.ACTUAL);
+        ProductListing listing = ProductListing.builder().id(70L).platform(Platform.COUPANG).name("셀70")
+                .masterProduct(master).build();
+        given(productListingOptionRepository.findWithConfigByIdIn(List.of(700L))).willReturn(List.of(
+                paused(700L, SalePause.CHANNEL).toBuilder().productListing(listing).build()));
+        given(masterProductRepository.findScopedByIdIn(any())).willReturn(List.of(master));
+
+        MasterStockBatchResponse response = service.clearSalePauses(List.of(700L));
+
+        InOrder order = inOrder(salePauseWriter, masterStockRecalculator);
+        order.verify(salePauseWriter).clearOptions(List.of(700L));
+        order.verify(masterStockRecalculator).writeOptionStocks(7L);
+        assertThat(response.results()).hasSize(1);
+        assertThat(response.results().get(0).masterId()).isEqualTo(7L);
     }
 
     @Test
@@ -644,7 +563,7 @@ class MasterStockServiceImplTest {
                 .id(5L).platform(Platform.COUPANG).name("셀").masterProduct(master(2L, MasterStockMode.ALWAYS_STOCKED))
                 .build()));
 
-        assertThatThrownBy(() -> service.releaseChannel(1L, 5L, null))
+        assertThatThrownBy(() -> service.releaseChannel(1L, 5L))
                 .isInstanceOf(ResourceNotFoundException.class)
                 .hasMessage("ProductListing not found with id: 5");
     }

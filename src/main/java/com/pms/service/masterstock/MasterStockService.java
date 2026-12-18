@@ -1,37 +1,48 @@
 package com.pms.service.masterstock;
 
-import com.pms.dto.request.MasterChannelReleaseRequest;
-import com.pms.dto.request.MasterStockModeRequest;
-import com.pms.dto.request.MasterUnitStockRequest;
 import com.pms.dto.response.MasterStockBatchResponse;
 import com.pms.dto.response.MasterStockResult;
-import com.pms.dto.response.MasterUnitStockResponse;
+import com.pms.dto.response.ReleasePreviewResponse;
+import com.pms.dto.response.SoldOutPreviewResponse;
 
 import java.util.List;
 
 /**
- * Master sold-out · release · unit stock · stock mode (FEATURE_2612_03 / E1~E6, PLAN §3-5).
+ * Master sold-out · release · channel pause (FEATURE_2612_03 / E1 · E2 · E6, FEATURE_2612_13 / E1P · E2P · E7).
  *
  * <p>Every write saves in one transaction, then sends the channel options whose market value moved
  * ({@code ChannelStockPushService.push}) after the commit — a market refusal never undoes the save (D9).</p>
  */
 public interface MasterStockService {
 
-    /** E1: sells out every given master (all or nothing — an unknown id is a 404 for the whole request, R15). */
+    /**
+     * E1: sells out every given master (all or nothing — an unknown id is a 404 for the whole request, R15). An ACTUAL
+     * master is paused ({@code MASTER_SOLD_OUT}, FEATURE_2612_13 / D62 · D63) — its numbers stay.
+     */
     MasterStockBatchResponse soldOut(List<Long> masterIds);
 
-    /** E2: releases every given master; an ACTUAL master becomes ALWAYS_STOCKED in the same save (FEATURE_2612_04 / D4). A master no longer sold out rejects the whole request (409, D20 · D24). */
-    MasterStockBatchResponse release(List<Long> masterIds);
+    /** E1P: the actual-stock products still above 0 (D48) and the other masters sharing them (D74). */
+    SoldOutPreviewResponse soldOutPreview(List<Long> masterIds);
 
-    /** E3: the component unit stocks and intake balances (R14). */
-    MasterUnitStockResponse getUnitStocks(Long masterId);
+    /**
+     * E2: releases every given master. An ACTUAL master loses its {@code MASTER_SOLD_OUT} pauses ({@code CHANNEL} too
+     * when {@code reviveChannelPauses}, D67) and is recomputed. A master no longer sold out rejects the whole request
+     * (409, FEATURE_2612_04 / D20 · D24).
+     */
+    MasterStockBatchResponse release(List<Long> masterIds, boolean reviveChannelPauses);
 
-    /** E4: saves the unit stock and recomputes (R6). Without release the master must be ACTUAL; with release an ALWAYS_STOCKED master becomes ACTUAL in the same save (FEATURE_2612_04 / D14) and a master no longer sold out is a 409 (D20). */
-    MasterStockResult saveUnitStocks(Long masterId, MasterUnitStockRequest request);
+    /** E2P: the channels of the masters holding a {@code CHANNEL} pause (D67). */
+    ReleasePreviewResponse releasePreview(List<Long> masterIds);
 
-    /** E5: switches the stock mode (R8). */
-    MasterStockResult changeStockMode(Long masterId, MasterStockModeRequest request);
+    /**
+     * E6: releases one channel listing of the master. ACTUAL = every pause of the channel cleared, then recomputed (D68);
+     * nothing to release is a 409 (FEATURE_2612_04 / D23 · D24).
+     */
+    MasterStockResult releaseChannel(Long masterId, Long listingId);
 
-    /** E6: releases one channel listing of the master (R7); a channel no longer sold out is a 409 (FEATURE_2612_04 / D23 · D24). */
-    MasterStockResult releaseChannel(Long masterId, Long listingId, MasterChannelReleaseRequest request);
+    /** E7: pauses one channel listing of an ACTUAL master ({@code CHANNEL}, D68). */
+    MasterStockResult pauseChannel(Long masterId, Long listingId);
+
+    /** E14: clears the sale pause of these channel options and recomputes their masters (D66 [다시 팔기]). */
+    MasterStockBatchResponse clearSalePauses(List<Long> listingOptionIds);
 }

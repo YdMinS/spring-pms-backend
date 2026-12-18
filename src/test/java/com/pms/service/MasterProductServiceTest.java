@@ -138,6 +138,7 @@ class MasterProductServiceTest {
     // FEATURE_2612_13: sale pauses (D78) and the stock of new channel options (D81).
     @Mock private SalePauseWriter salePauseWriter;
     @Mock private NewChannelOptionStock newChannelOptionStock;
+    @Mock private com.pms.service.masterstock.ProductStockReader productStockReader;
     @InjectMocks private MasterProductServiceImpl service;
 
     @org.junit.jupiter.api.BeforeEach

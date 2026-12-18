@@ -68,6 +68,10 @@ public class MasterProductResponse {
             example = "0")
     private int shortageUnits;
 
+    @Schema(description = "FEATURE_2612_13 / D73: stored sold-out state (IN_STOCK | PARTIAL | SOLD_OUT)",
+            example = "IN_STOCK", nullable = true)
+    private String stockState;
+
     @Getter
     @NoArgsConstructor
     @AllArgsConstructor
@@ -89,9 +93,18 @@ public class MasterProductResponse {
         @Schema(description = "Net content unit as stored: G/KG/L/ML", example = "G", nullable = true)
         private String netContentUnit;
 
-        @Schema(description = "FEATURE_2612_03 / D26: unit stock of this component (null = not entered)",
+        @Schema(description = "FEATURE_2612_13: the number of an integrated actual-stock product (null otherwise)",
                 example = "4", nullable = true)
         private Integer unitStock;
+
+        @Schema(description = "FEATURE_2612_13 / D28: the product keeps an actual stock", example = "false")
+        private boolean actualStock;
+
+        @Schema(description = "FEATURE_2612_13 / D2: one number per seller", example = "false")
+        private boolean perSeller;
+
+        @Schema(description = "FEATURE_2612_13 / D80 ②: per-seller numbers (empty otherwise)")
+        private List<SellerStockLine> sellerStocks;
 
         @Schema(description = "FEATURE_2612_03 / D47: unshipped shortage units of this component (0 = no shortage)",
                 example = "0")
