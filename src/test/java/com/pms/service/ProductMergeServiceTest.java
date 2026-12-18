@@ -23,6 +23,7 @@ import com.pms.repository.ShipmentParcelItemRepository;
 import com.pms.repository.ShoppingListItemRepository;
 import com.pms.repository.StockAllocationRepository;
 import com.pms.repository.StockMovementRepository;
+import com.pms.service.masterstock.ProductActualStockService;
 import com.pms.service.stock.LotLedgerService;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -46,6 +47,7 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
@@ -93,6 +95,7 @@ class ProductMergeServiceTest {
     @Mock private MasterProductOptionItemRepository masterProductOptionItemRepository;
 
     @Mock private com.pms.repository.MasterUnitShortageRepository masterUnitShortageRepository;
+    @Mock private ProductActualStockService productActualStockService;
     @InjectMocks private ProductMergeService service;
 
     private Product target;
@@ -615,5 +618,69 @@ class ProductMergeServiceTest {
 
         verify(snapshotWriter).write(target, source, NO_MASTERS);
         assertThat(response.snapshotFileName()).isEqualTo("merge_10_589_20260922120000.json");
+    }
+
+    // ---- actual stock (FEATURE_2612_13 / D76 · R13) -------------------------------------------------
+
+    private static final String ACTUAL_NEEDS_STOCK_MOVEMENTS =
+            "실제 재고로 관리 중인 물품은 「재고 이동」을 함께 옮겨야 합니다.";
+
+    private MergeProductsRequest.TransferOptions allButStockMovements() {
+        return new MergeProductsRequest.TransferOptions(true, false, true, true, true, true, false);
+    }
+
+    @Test
+    @DisplayName("An actual-stock source must move its stock rows - 400 before anything moves")
+    void testMergeRejectsActualStockWithoutStockMovements() {
+        source = source.toBuilder().actualStock(true).build();
+        givenBothProductsExist();
+
+        assertThatThrownBy(() -> service.merge(request(noFields(), allButStockMovements())))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage(ACTUAL_NEEDS_STOCK_MOVEMENTS);
+
+        verify(snapshotWriter, never()).write(any(), any(), any());
+        verify(stockMovementRepository, never()).reassignProduct(any(), any());
+    }
+
+    @Test
+    @DisplayName("An actual-stock target also requires the stock rows to move")
+    void testMergeRejectsActualTargetWithoutStockMovements() {
+        target = target.toBuilder().actualStock(true).build();
+        givenBothProductsExist();
+
+        assertThatThrownBy(() -> service.merge(request(noFields(), allButStockMovements())))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage(ACTUAL_NEEDS_STOCK_MOVEMENTS);
+    }
+
+    @Test
+    @DisplayName("The actual-stock mark goes on the target before the stock rows move (R13)")
+    void testMergeMarksTargetBeforeMovingStockRows() {
+        givenBothProductsExist();
+        givenNoMasterLinks();
+        givenSnapshotIsWritten();
+
+        service.merge(request(noFields(), allTransfersOn(false)));
+
+        InOrder order = inOrder(productActualStockService, stockMovementRepository, lotLedgerService);
+        order.verify(productActualStockService).beforeMerge(SOURCE_ID, TARGET_ID);
+        order.verify(stockMovementRepository).reassignProduct(target, SOURCE_ID);
+        order.verify(lotLedgerService).rebuild(SOURCE_ID);
+    }
+
+    @Test
+    @DisplayName("The actual stock is finished after the emptied masters and before the source delete (R13)")
+    void testMergeFinishesActualStockAfterEmptiedMasters() {
+        givenBothProductsExist();
+        givenNoMasterLinks();
+        givenSnapshotIsWritten();
+
+        service.merge(request(noFields(), allTransfersOn(false)));
+
+        InOrder order = inOrder(mergeMasterLinkService, productActualStockService, productService);
+        order.verify(mergeMasterLinkService).deleteEmptiedMasters(any());
+        order.verify(productActualStockService).afterMerge(any(), eq(SOURCE_ID), eq(TARGET_ID), any());
+        order.verify(productService).deleteProduct(SOURCE_ID);
     }
 }

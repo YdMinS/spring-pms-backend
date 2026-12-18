@@ -39,6 +39,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.LocalDateTime;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
@@ -51,6 +52,7 @@ import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
@@ -339,5 +341,132 @@ class ProductActualStockServiceImplTest {
         assertThat(response.masters()).extracting(ActualStockMasterLine::masterId).containsExactly(7L, 8L);
         assertThat(response.masters()).extracting(ActualStockMasterLine::becomesAlwaysStocked)
                 .containsExactly(true, false);
+    }
+
+    // ---- merge (R13 · D76) ----
+
+    private static final LocalDateTime DEC_01 = LocalDateTime.of(2026, 12, 1, 0, 0);
+    private static final LocalDateTime DEC_05 = LocalDateTime.of(2026, 12, 5, 0, 0);
+
+    private void givenMergePair(Product source, Product target, MasterProduct... masters) {
+        given(productRepository.findById(source.getId())).willReturn(Optional.of(source));
+        given(productRepository.findById(target.getId())).willReturn(Optional.of(target));
+        List<Long> ids = java.util.Arrays.stream(masters).map(MasterProduct::getId).toList();
+        lenient().when(componentRepository.findMasterIdsContainingAny(List.of(source.getId(), target.getId())))
+                .thenReturn(ids);
+        lenient().when(masterProductRepository.findScopedByIdIn(ids)).thenReturn(List.of(masters));
+    }
+
+    @Test
+    void testBeforeMergeCopiesSourceMarkToOffTarget() {
+        Product source = product(589L, true, true).toBuilder().actualStockSince(DEC_01).build();
+        givenMergePair(source, product(10L, false, false), master(7L, MasterStockMode.ACTUAL));
+
+        MergeStockPlan plan = service.beforeMerge(589L, 10L);
+
+        InOrder order = inOrder(masterStockRecalculator, productRepository);
+        order.verify(masterStockRecalculator).lockComponents(7L);
+        order.verify(productRepository).save(any());
+        Product saved = savedProduct();
+        assertThat(saved.getId()).isEqualTo(10L);
+        assertThat(saved.isActualStock()).isTrue();
+        assertThat(saved.isStockPerSeller()).isTrue();
+        assertThat(saved.getActualStockSince()).isEqualTo(DEC_01);
+        assertThat(plan.actual()).isTrue();
+        assertThat(plan.masterIds()).containsExactly(7L);
+    }
+
+    @Test
+    void testBeforeMergeKeepsActualTarget() {
+        Product source = product(589L, true, false).toBuilder().actualStockSince(DEC_01).build();
+        Product target = product(10L, true, true).toBuilder().actualStockSince(DEC_05).build();
+        givenMergePair(source, target, master(7L, MasterStockMode.ACTUAL));
+
+        MergeStockPlan plan = service.beforeMerge(589L, 10L);
+
+        verify(productRepository, never()).save(any());
+        assertThat(plan.actual()).isTrue();
+    }
+
+    @Test
+    void testBeforeMergeReturnsNoneWhenBothOff() {
+        givenMergePair(product(589L, false, false), product(10L, false, false));
+
+        MergeStockPlan plan = service.beforeMerge(589L, 10L);
+
+        assertThat(plan).isSameAs(MergeStockPlan.NONE);
+        verify(masterStockRecalculator, never()).lockComponents(any());
+    }
+
+    @Test
+    void testAfterMergeMovesZerosToPausesOfNewActualMaster() {
+        MergeStockPlan plan = new MergeStockPlan(true, List.of(7L), Map.of(7L, MasterStockMode.ALWAYS_STOCKED));
+        given(masterStockRecalculator.refreshStockMode(7L)).willReturn(MasterStockMode.ACTUAL);
+
+        service.afterMerge(plan, 589L, 10L, List.of());
+
+        InOrder order = inOrder(productUnitStockRepository, salePauseWriter, productStockSync);
+        order.verify(productUnitStockRepository).deleteByProductId(589L);
+        order.verify(salePauseWriter).zerosToPauses(7L);
+        order.verify(productStockSync).recompute(List.of(10L), true);
+        verify(masterStockRecalculator, never()).pushAfterCommit(any());
+    }
+
+    @Test
+    void testAfterMergeSkipsDeletedMaster() {
+        MergeStockPlan plan = new MergeStockPlan(true, List.of(7L, 8L),
+                Map.of(7L, MasterStockMode.ACTUAL, 8L, MasterStockMode.ACTUAL));
+
+        service.afterMerge(plan, 589L, 10L, List.of(8L));
+
+        verify(masterStockRecalculator).refreshStockMode(7L);
+        verify(masterStockRecalculator, never()).refreshStockMode(8L);
+    }
+
+    // ---- deploy-time switch (R14 · D58 · D69 ② · D71) ----
+
+    @Test
+    void testMigrateTurnsOnComponentsOfActualMasters() {
+        MasterProduct master7 = master(7L, MasterStockMode.ACTUAL);
+        given(masterProductRepository.findByStockMode(MasterStockMode.ACTUAL)).willReturn(List.of(master7));
+        given(componentRepository.findWithProductByMasterProductIdIn(List.of(7L))).willReturn(List.of(
+                component(master7, product(20L, false, false)), component(master7, product(10L, false, false))));
+        given(componentRepository.findMasterIdsContainingAny(List.of(10L, 20L))).willReturn(List.of(8L, 7L));
+        given(masterStockRecalculator.refreshStockMode(7L)).willReturn(MasterStockMode.ACTUAL);
+        given(masterStockRecalculator.refreshStockMode(8L)).willReturn(MasterStockMode.ACTUAL);
+        LocalDateTime before = LocalDateTime.now();
+
+        int turnedOn = service.migrateCurrentTenant();
+
+        assertThat(turnedOn).isEqualTo(2);
+        ArgumentCaptor<Product> captor = ArgumentCaptor.forClass(Product.class);
+        verify(productRepository, times(2)).save(captor.capture());
+        assertThat(captor.getAllValues()).extracting(Product::getId).containsExactly(10L, 20L);
+        assertThat(captor.getAllValues()).allSatisfy(saved -> {
+            assertThat(saved.isActualStock()).isTrue();
+            assertThat(saved.isStockPerSeller()).isFalse();
+            assertThat(saved.getActualStockSince()).isAfterOrEqualTo(before);
+        });
+        InOrder order = inOrder(masterStockRecalculator);
+        order.verify(masterStockRecalculator).lockComponents(7L);
+        order.verify(masterStockRecalculator).lockComponents(8L);
+        verify(salePauseWriter, times(1)).zerosToPauses(7L);
+        verify(salePauseWriter, times(1)).zerosToPauses(8L);
+        verify(productStockSync).recompute(List.of(10L, 20L), false);
+        verify(stockLedgerService, never()).record(any());
+        verifyNoInteractions(purchaseSettingService);
+    }
+
+    @Test
+    void testMigrateSecondRunDoesNothing() {
+        MasterProduct master7 = master(7L, MasterStockMode.ACTUAL);
+        given(masterProductRepository.findByStockMode(MasterStockMode.ACTUAL)).willReturn(List.of(master7));
+        given(componentRepository.findWithProductByMasterProductIdIn(List.of(7L))).willReturn(List.of(
+                component(master7, product(10L, true, false)), component(master7, product(20L, true, false))));
+
+        assertThat(service.migrateCurrentTenant()).isZero();
+
+        verify(productRepository, never()).save(any());
+        verifyNoInteractions(productStockSync);
     }
 }

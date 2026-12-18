@@ -277,6 +277,109 @@ public class ProductActualStockServiceImpl implements ProductActualStockService 
         return noticeResults(masters);
     }
 
+    // ---------------------------------------------------------------- merge (R13 · D76)
+
+    @Override
+    @Transactional
+    public MergeStockPlan beforeMerge(Long sourceId, Long targetId) {
+        Product source = productRepository.findById(sourceId)
+                .orElseThrow(() -> new ResourceNotFoundException("Product", sourceId));
+        Product target = productRepository.findById(targetId)
+                .orElseThrow(() -> new ResourceNotFoundException("Product", targetId));
+        if (!source.isActualStock() && !target.isActualStock()) {
+            return MergeStockPlan.NONE;
+        }
+        // R1: the master component locks come before any product number lock.
+        List<MasterProduct> masters = mastersUsing(List.of(sourceId, targetId));
+        List<Long> masterIds = masters.stream().map(MasterProduct::getId).toList();
+        Map<Long, MasterStockMode> modesBefore = new HashMap<>();
+        for (MasterProduct master : masters) {
+            masterStockRecalculator.lockComponents(master.getId());
+            modesBefore.put(master.getId(), master.getStockMode());
+        }
+        if (!target.isActualStock()) {
+            // D76: an off target takes the source's method and switch-on time; an on target keeps its own.
+            productRepository.save(target.toBuilder()
+                    .actualStock(true)
+                    .stockPerSeller(source.isStockPerSeller())
+                    .actualStockSince(source.getActualStockSince())
+                    .build());
+            productRepository.flush();
+        }
+        return new MergeStockPlan(true, masterIds, modesBefore);
+    }
+
+    @Override
+    @Transactional
+    public void afterMerge(MergeStockPlan plan, Long sourceId, Long targetId, Collection<Long> deletedMasterIds) {
+        if (!plan.actual()) {
+            return;
+        }
+        productUnitStockRepository.deleteByProductId(sourceId);
+        for (Long masterId : plan.masterIds()) {
+            if (deletedMasterIds.contains(masterId)) {
+                continue;
+            }
+            MasterStockMode mode = masterStockRecalculator.refreshStockMode(masterId);
+            if (mode == MasterStockMode.ACTUAL && plan.modesBefore().get(masterId) == MasterStockMode.ALWAYS_STOCKED) {
+                // D76 → D69 ②: the zeros become pauses before the numbers are computed.
+                salePauseWriter.zerosToPauses(masterId);
+            }
+        }
+        // R9: the one push is the recompute's — the target is on, so every surviving master of the plan is covered.
+        productStockSync.recompute(List.of(targetId), true);
+    }
+
+    // ---------------------------------------------------------------- deploy-time switch (R14)
+
+    @Override
+    @Transactional
+    public int migrateCurrentTenant() {
+        List<Long> actualMasterIds = masterProductRepository.findByStockMode(MasterStockMode.ACTUAL).stream()
+                .map(MasterProduct::getId)
+                .toList();
+        if (actualMasterIds.isEmpty()) {
+            return 0;
+        }
+        Map<Long, Product> offProducts = new HashMap<>();
+        for (MasterProductComponent component : componentRepository.findWithProductByMasterProductIdIn(actualMasterIds)) {
+            Product product = component.getProduct();
+            if (product != null && !product.isActualStock()) {
+                offProducts.putIfAbsent(product.getId(), product);
+            }
+        }
+        if (offProducts.isEmpty()) {
+            return 0;
+        }
+        List<Product> products = offProducts.values().stream()
+                .sorted(Comparator.comparing(Product::getId))
+                .toList();
+        List<Long> productIds = products.stream().map(Product::getId).toList();
+        // R1: the master component locks first, master id ascending.
+        List<Long> masterIds = componentRepository.findMasterIdsContainingAny(productIds).stream()
+                .sorted()
+                .toList();
+        masterIds.forEach(masterStockRecalculator::lockComponents);
+        LocalDateTime now = LocalDateTime.now();
+        for (Product product : products) {
+            productRepository.save(product.toBuilder()
+                    .actualStock(true)
+                    .stockPerSeller(false)
+                    .actualStockSince(now)
+                    .build());
+        }
+        productRepository.flush();
+        for (Long masterId : masterIds) {
+            if (masterStockRecalculator.refreshStockMode(masterId) == MasterStockMode.ACTUAL) {
+                // D69 ②: masters already ACTUAL before the switch included.
+                salePauseWriter.zerosToPauses(masterId);
+            }
+        }
+        // R9: the one push is the recompute's. D71: no ledger row, the stock link is not read.
+        productStockSync.recompute(productIds, false);
+        return products.size();
+    }
+
     // ---------------------------------------------------------------- helpers
 
     /** Request order, repeats removed; the first id not found (absent or another tenant's) is a 404. */

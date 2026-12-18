@@ -1100,7 +1100,7 @@ public class MasterProductServiceImpl implements MasterProductService {
     @Transactional
     public int replaceComponentProduct(Long masterId, Product from, Product to) {
         requireScopedMaster(masterId);
-        // FEATURE_2612_03 / R22 · D54: the product merge takes the unit stock lock here.
+        // FEATURE_2612_03 / R22 · D54: the master component lock (FEATURE_2612_13 / R1 — the merge took it first in beforeMerge).
         masterStockRecalculator.lockComponents(masterId);
         for (MasterProductComponent component : componentRepository.findByMasterProductId(masterId)) {
             if (component.getProduct().getId().equals(from.getId())) {

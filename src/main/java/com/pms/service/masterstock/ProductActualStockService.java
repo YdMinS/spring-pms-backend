@@ -8,6 +8,7 @@ import com.pms.dto.response.ActualStockOnPreviewResponse;
 import com.pms.dto.response.MasterStockBatchResponse;
 import com.pms.dto.response.ProductActualStockResponse;
 
+import java.util.Collection;
 import java.util.List;
 
 /**
@@ -36,4 +37,23 @@ public interface ProductActualStockService {
 
     /** E13: integrated ↔ per seller, recomputed without any input (D26 · D34). */
     MasterStockBatchResponse changeMethod(Long productId, ActualStockMethodRequest request);
+
+    /**
+     * R13 · D76 · R1: called by the product merge before any row moves — locks the components of the masters using
+     * either product and writes the merged actual-stock mark on the target. Both off = {@link MergeStockPlan#NONE}.
+     */
+    MergeStockPlan beforeMerge(Long sourceId, Long targetId);
+
+    /**
+     * R13 · D76 → D69 ②: called by the product merge after the emptied masters are deleted — drops the source's unit
+     * stock rows, refreshes the stock mode of the surviving masters (zeros to pauses on the newly ACTUAL ones) and
+     * recomputes the target. The one push is the recompute's (R9).
+     */
+    void afterMerge(MergeStockPlan plan, Long sourceId, Long targetId, Collection<Long> deletedMasterIds);
+
+    /**
+     * R14 · D58 · D69 ② · D71: the deploy-time switch of the current tenant — turns on (integrated) every product of
+     * an ACTUAL master that is still off. No ledger row. Returns the number of products turned on.
+     */
+    int migrateCurrentTenant();
 }
