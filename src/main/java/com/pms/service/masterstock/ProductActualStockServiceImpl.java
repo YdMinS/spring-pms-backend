@@ -104,7 +104,8 @@ public class ProductActualStockServiceImpl implements ProductActualStockService 
         List<SellerBalanceLine> sellers = new ArrayList<>();
         if (!stockLinked) {
             List<Seller> all = sellerRepository.findAll(Sort.by("id"));
-            for (Product product : products) {
+            List<Product> byId = products.stream().sorted(Comparator.comparing(Product::getId)).toList();
+            for (Product product : byId) {
                 for (Seller seller : all) {
                     sellers.add(new SellerBalanceLine(seller.getId(), seller.getSellerName(), product.getId(),
                             balanceOf(product.getId(), seller.getId())));
