@@ -21,6 +21,8 @@ import com.pms.repository.ShipmentParcelItemRepository;
 import com.pms.repository.ShoppingListItemRepository;
 import com.pms.repository.StockAllocationRepository;
 import com.pms.repository.StockMovementRepository;
+import com.pms.service.masterstock.MergeStockPlan;
+import com.pms.service.masterstock.ProductActualStockService;
 import com.pms.service.stock.BasePriceFillService;
 import com.pms.service.stock.LotLedgerService;
 
@@ -65,6 +67,8 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class ProductMergeService {
 
+    static final String ACTUAL_NEEDS_STOCK_MOVEMENTS = "실제 재고로 관리 중인 물품은 「재고 이동」을 함께 옮겨야 합니다.";
+
     private final ProductRepository productRepository;
     private final ProductService productService;
     private final MergeMasterLinkService mergeMasterLinkService;
@@ -82,6 +86,7 @@ public class ProductMergeService {
     private final SellerDebtRepository sellerDebtRepository;
     private final BasePriceFillService basePriceFillService;
     private final MasterUnitShortageRepository masterUnitShortageRepository;
+    private final ProductActualStockService productActualStockService;
 
     /**
      * Run one merge.
@@ -110,6 +115,7 @@ public class ProductMergeService {
         ProductImage representative = resolveRepresentative(fields.representativeImageId(),
                 targetId, sourceId, transfer.images());
         assertLotRecordsMoveTogether(sourceId, transfer);
+        assertActualStockMovesStockRows(source, target, transfer);
         // FEATURE_2611_09 / D6: every master refusal is raised here, before anything moves.
         MergeMasterLinkService.Plan masterPlan =
                 mergeMasterLinkService.plan(target, source, request.masterOptionChoices());
@@ -117,6 +123,9 @@ public class ProductMergeService {
         // Snapshot BEFORE anything moves (PLAN D7 · FEATURE_2611_09 / D22). A write failure throws and rolls the
         // merge back.
         String snapshotFileName = snapshotWriter.write(target, source, masterPlan);
+        // FEATURE_2612_13 / R13 · D76 · R1: the merged mark goes on the target and the components are locked before
+        // any stock row moves.
+        MergeStockPlan stockPlan = productActualStockService.beforeMerge(sourceId, targetId);
 
         // 🔴 Release the source's barcode BEFORE the target claims it. The usual merge is "the surviving
         // product takes the duplicate's barcode", and the source keeps every column through its soft
@@ -185,6 +194,8 @@ public class ProductMergeService {
         // FEATURE_2611_09 / D20: the emptied masters go right before the source (order kept). Their edited S3
         // photos are deleted only after the commit (FEATURE_2611_13 D6), so a rollback below keeps the files.
         mergeMasterLinkService.deleteEmptiedMasters(masterPlan);
+        // FEATURE_2612_13 / R13: the surviving masters' stock mode, zeros to pauses, then the target's recompute.
+        productActualStockService.afterMerge(stockPlan, sourceId, targetId, masterPlan.deletedMasterIds());
 
         // Soft delete last, through the ordinary guarded path (01). If the guard fires here, a link was
         // missed and the whole transaction rolls back — there is deliberately no guard-free variant (D9).
@@ -260,6 +271,17 @@ public class ProductMergeService {
             throw new BusinessException(
                     "영수증 배정 · 영수증 미등록 · 판매자 간 빚 기록이 있는 물품은 「매입 이력」과 「재고 이동」을 함께 옮겨야 합니다.",
                     HttpStatus.BAD_REQUEST);
+        }
+    }
+
+    /**
+     * FEATURE_2612_13 / D76: when either product is on actual stock, its stock rows must move with it — the target's
+     * number is the ledger's. Raised before anything moves.
+     */
+    private void assertActualStockMovesStockRows(Product source, Product target,
+                                                 MergeProductsRequest.TransferOptions transfer) {
+        if ((source.isActualStock() || target.isActualStock()) && !transfer.stockMovements()) {
+            throw new BusinessException(ACTUAL_NEEDS_STOCK_MOVEMENTS, HttpStatus.BAD_REQUEST);
         }
     }
 
