@@ -125,7 +125,7 @@ public class MasterStockRecalculator {
      * Saves only when the value moved. The one writer of {@code master_product.stock_mode}.
      */
     public MasterStockMode refreshStockMode(Long masterId) {
-        boolean actual = componentRepository.findByMasterProductId(masterId).stream()
+        boolean actual = componentRepository.findWithProductByMasterProductIdIn(List.of(masterId)).stream()
                 .anyMatch(component -> component.getProduct() != null && component.getProduct().isActualStock());
         MasterStockMode mode = actual ? MasterStockMode.ACTUAL : MasterStockMode.ALWAYS_STOCKED;
         masterProductRepository.findById(masterId)

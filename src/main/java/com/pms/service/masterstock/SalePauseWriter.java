@@ -17,10 +17,12 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 /**
  * The one writer of the channel option 「판매 일시 정지」 column (FEATURE_2612_13 / D62 · D63 · D64 · D68 · D69 · D81).
@@ -151,12 +153,23 @@ public class SalePauseWriter {
     /** D66: the active, paused options of these masters — master id, channel id, option id ascending. */
     public List<PausedOptionView> pausedOptions(Collection<Long> masterIds) {
         List<PausedOptionView> views = new ArrayList<>();
-        for (Long masterId : masterIds.stream().distinct().sorted().toList()) {
-            MasterProduct master = masterProductRepository.findById(masterId).orElse(null);
+        List<Long> ids = masterIds.stream().distinct().sorted().toList();
+        if (ids.isEmpty()) {
+            return views;
+        }
+        // One query for the masters, one for the cells with their sellers (seller is LAZY).
+        Map<Long, MasterProduct> masters = masterProductRepository.findAllById(ids).stream()
+                .collect(Collectors.toMap(MasterProduct::getId, Function.identity()));
+        Map<Long, List<ProductListing>> cellsByMaster = productListingRepository.findWithSellerByMasterProductIdIn(ids)
+                .stream()
+                .filter(cell -> cell.getMasterProduct() != null)
+                .collect(Collectors.groupingBy(cell -> cell.getMasterProduct().getId()));
+        for (Long masterId : ids) {
+            MasterProduct master = masters.get(masterId);
             if (master == null) {
                 continue;
             }
-            List<ProductListing> cells = productListingRepository.findByMasterProductId(masterId).stream()
+            List<ProductListing> cells = cellsByMaster.getOrDefault(masterId, List.of()).stream()
                     .sorted(Comparator.comparing(ProductListing::getId))
                     .toList();
             for (ProductListing cell : cells) {

@@ -204,7 +204,7 @@ class MasterStockRecalculatorTest {
     void testRefreshStockModeFollowsProducts() {
         MasterProduct always = master(MasterStockMode.ALWAYS_STOCKED);
         given(masterProductRepository.findById(1L)).willReturn(Optional.of(always));
-        given(componentRepository.findByMasterProductId(1L)).willReturn(List.of(
+        given(componentRepository.findWithProductByMasterProductIdIn(List.of(1L))).willReturn(List.of(
                 MasterProductComponent.builder().masterProduct(always).product(product(10L)).build(),
                 MasterProductComponent.builder().masterProduct(always).product(actual(20L, false)).build()));
 
@@ -215,7 +215,7 @@ class MasterStockRecalculatorTest {
 
         MasterProduct actualMaster = master(MasterStockMode.ACTUAL);
         given(masterProductRepository.findById(1L)).willReturn(Optional.of(actualMaster));
-        given(componentRepository.findByMasterProductId(1L)).willReturn(List.of(
+        given(componentRepository.findWithProductByMasterProductIdIn(List.of(1L))).willReturn(List.of(
                 MasterProductComponent.builder().masterProduct(actualMaster).product(product(10L)).build(),
                 MasterProductComponent.builder().masterProduct(actualMaster).product(product(20L)).build()));
 
