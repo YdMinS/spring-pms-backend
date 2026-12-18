@@ -51,6 +51,13 @@ public interface MasterProductComponentRepository extends JpaRepository<MasterPr
             + "where c.product.id in :productIds")
     List<Object[]> findChannelListingIdsByProductIds(@Param("productIds") Collection<Long> productIds);
 
+    /**
+     * (productId, sellerId) pairs: the sellers of the listings of every master using these products (FEATURE_2612_13 /
+     * D80 ②). Tenant-filtered through {@code ProductListing} ({@code @TenantId}).
+     */
+    @Query("select distinct c.product.id, pl.seller.id from MasterProductComponent c, ProductListing pl where pl.masterProduct = c.masterProduct and c.product.id in :productIds")
+    List<Object[]> findListingSellersByProductIdIn(@Param("productIds") Collection<Long> productIds);
+
     void deleteByMasterProductId(Long masterProductId);
 
     /**

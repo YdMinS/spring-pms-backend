@@ -2,6 +2,7 @@ package com.pms.repository;
 
 import com.pms.domain.ProductUnitStock;
 import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
@@ -24,6 +25,10 @@ public interface ProductUnitStockRepository extends JpaRepository<ProductUnitSto
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select s from ProductUnitStock s where s.product.id in :productIds order by s.product.id asc, s.id asc")
     List<ProductUnitStock> lockByProductIdIn(@Param("productIds") Collection<Long> productIds);
+
+    /** D80 ②: the stock rows of these products with their seller and product loaded (both LAZY). */
+    @EntityGraph(attributePaths = {"seller", "product"})
+    List<ProductUnitStock> findWithSellerByProductIdIn(Collection<Long> productIds);
 
     void deleteByProductId(Long productId);
 }

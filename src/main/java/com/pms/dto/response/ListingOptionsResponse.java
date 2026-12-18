@@ -104,6 +104,10 @@ public class ListingOptionsResponse {
                 + "null = channel-only option", nullable = true, example = "50")
         private Long masterOptionId;
 
+        @Schema(description = "FEATURE_2612_13 / D75: sale pause (MASTER_SOLD_OUT | CHANNEL); null = on sale",
+                nullable = true, example = "MASTER_SOLD_OUT")
+        private String salePause;
+
         /**
          * {@code master} may be null (channel-only option, 2609_22/D2) → maxStock 9999.
          *
@@ -131,6 +135,7 @@ public class ListingOptionsResponse {
                     .channelOnly(option.isChannelOnly())
                     .platformOptionId(option.getPlatformOptionId())
                     .masterOptionId(fk != null ? fk.getId() : null)
+                    .salePause(option.getSalePause() == null ? null : option.getSalePause().name())
                     .build();
         }
     }
