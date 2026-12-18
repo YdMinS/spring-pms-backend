@@ -477,4 +477,18 @@ public interface OrderLineRepository extends JpaRepository<OrderLine, Long> {
     @EntityGraph(attributePaths = "order")
     @Query("select l from OrderLine l where l.productListingOption is null and (l.status is null or l.status in :statuses)")
     List<OrderLine> findUnshippedUnlinkedWithOrder(@Param("statuses") Collection<OrderStatus> statuses);
+
+    /**
+     * FEATURE_2612_13 / R2: lines created since {@code since} whose master option uses this product (shipped lines
+     * included — the product stock counts every line after the switch-on time).
+     */
+    @EntityGraph(attributePaths = {"order", "order.marketplaceAccount", "order.marketplaceAccount.seller"})
+    @Query("select distinct ol from OrderLine ol join ol.productListingOption plo join plo.masterProductOption mpo, "
+            + "MasterProductOptionItem it where it.option = mpo and it.product.id = :productId and ol.createdAt >= :since")
+    List<OrderLine> findCreatedSinceUsingProduct(@Param("productId") Long productId, @Param("since") LocalDateTime since);
+
+    /** FEATURE_2612_13 / R2: lines without a listing option link created since {@code since} — expanded by the caller. */
+    @EntityGraph(attributePaths = {"order", "order.marketplaceAccount", "order.marketplaceAccount.seller"})
+    @Query("select ol from OrderLine ol where ol.productListingOption is null and ol.createdAt >= :since")
+    List<OrderLine> findUnlinkedCreatedSince(@Param("since") LocalDateTime since);
 }

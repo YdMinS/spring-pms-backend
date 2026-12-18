@@ -152,6 +152,15 @@ public class ProductListingOption extends BaseEntity {
     private Integer stockQuantity;
 
     /**
+     * FEATURE_2612_13 / D62 · D63: 「판매 일시 정지」 reason on an ACTUAL master. null = selling. A paused option goes to
+     * the market as 0 ({@code ListingStockPolicy.resolve}); {@link #stockQuantity} keeps the computed value.
+     */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "sale_pause", length = 20)
+    @Schema(description = "Sale pause reason (MASTER_SOLD_OUT · CHANNEL); null = selling", example = "CHANNEL")
+    private SalePause salePause;
+
+    /**
      * Origin of {@link #sellingPrice} (FEATURE_2609_19 / D1). {@code AUTO} = the margin reverse-calc value
      * (a cell [재생성] recomputes it); {@code MANUAL_OVERRIDE} = a price the user set for this channel only,
      * which a regeneration must leave alone (D2 — the same rule the detail HTML override already follows).

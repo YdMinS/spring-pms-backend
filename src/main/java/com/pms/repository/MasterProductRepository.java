@@ -1,6 +1,7 @@
 package com.pms.repository;
 
 import com.pms.domain.MasterProduct;
+import com.pms.domain.MasterStockMode;
 import com.pms.domain.MasterStockState;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -44,6 +45,12 @@ public interface MasterProductRepository extends JpaRepository<MasterProduct, Lo
      */
     @Query("select m from MasterProduct m where m.id in :ids")
     java.util.List<MasterProduct> findScopedByIdIn(@Param("ids") java.util.Collection<Long> ids);
+
+    /**
+     * Every master of this tenant in the given stock mode (FEATURE_2612_13 / R14 — the deploy-time switch reads the
+     * ACTUAL masters). Derived query, so the {@code @TenantId} filter applies.
+     */
+    List<MasterProduct> findByStockMode(MasterStockMode stockMode);
 
     /**
      * Every master of this tenant, paged — only the given sold-out state when {@code stockState} is not null

@@ -1,0 +1,118 @@
+# 143-1 products.actual_stock · stock_per_seller · actual_stock_since = the product keeps an actual stock (FEATURE_2612_13 D10 · D28).
+#       Existing rows stay false (ALWAYS_STOCKED behaviour).
+# 143-2 MySQL only: actual_stock / stock_per_seller BOOLEAN -> BIT(1) (142-2 pattern — Hibernate validate expects BIT).
+# 143-3 product_unit_stock = one row per (product, seller); seller null = 「판매자 통합」 (D2 · D10 · D37).
+# 143-4 product_listing_option.sale_pause = 「판매 일시 정지」 reason, null = selling (D62 · D63).
+# ⚠️ H2 constraint names are schema-global unique -> table-prefixed names.
+databaseChangeLog:
+
+  - changeSet:
+      id: 143-1-products-actual-stock
+      author: oclyx
+      comment: "FEATURE_2612_13 D10 · D28: products.actual_stock · stock_per_seller (BOOLEAN NOT NULL default false) · actual_stock_since."
+      changes:
+        - addColumn:
+            tableName: products
+            columns:
+              - column:
+                  name: actual_stock
+                  type: BOOLEAN
+                  defaultValueBoolean: false
+                  constraints:
+                    nullable: false
+              - column:
+                  name: stock_per_seller
+                  type: BOOLEAN
+                  defaultValueBoolean: false
+                  constraints:
+                    nullable: false
+              - column:
+                  name: actual_stock_since
+                  type: TIMESTAMP
+      rollback:
+        - dropColumn: { tableName: products, columnName: actual_stock_since }
+        - dropColumn: { tableName: products, columnName: stock_per_seller }
+        - dropColumn: { tableName: products, columnName: actual_stock }
+
+  # MySQL only: abstract BOOLEAN -> TINYINT, but Hibernate expects BIT(1). Re-type + re-declare NOT NULL/DEFAULT
+  # (MySQL MODIFY drops them). Mirrors 142-2. H2 untouched.
+  - changeSet:
+      id: 143-2-products-actual-stock-mysql-bit
+      author: oclyx
+      dbms: mysql
+      comment: "products.actual_stock / stock_per_seller TINYINT -> BIT(1) to satisfy Hibernate schema validation."
+      changes:
+        - modifyDataType:
+            tableName: products
+            columnName: actual_stock
+            newDataType: BIT(1)
+        - addNotNullConstraint:
+            tableName: products
+            columnName: actual_stock
+            columnDataType: BIT(1)
+            defaultNullValue: false
+        - addDefaultValue:
+            tableName: products
+            columnName: actual_stock
+            defaultValueBoolean: false
+        - modifyDataType:
+            tableName: products
+            columnName: stock_per_seller
+            newDataType: BIT(1)
+        - addNotNullConstraint:
+            tableName: products
+            columnName: stock_per_seller
+            columnDataType: BIT(1)
+            defaultNullValue: false
+        - addDefaultValue:
+            tableName: products
+            columnName: stock_per_seller
+            defaultValueBoolean: false
+      rollback:
+        - modifyDataType:
+            tableName: products
+            columnName: actual_stock
+            newDataType: BOOLEAN
+        - modifyDataType:
+            tableName: products
+            columnName: stock_per_seller
+            newDataType: BOOLEAN
+
+  - changeSet:
+      id: 143-3-product-unit-stock
+      author: oclyx
+      comment: "FEATURE_2612_13 D10 · D37: product_unit_stock (one row per product and seller, seller null = integrated)."
+      changes:
+        - createTable:
+            tableName: product_unit_stock
+            columns:
+              - column: { name: id, type: BIGINT, autoIncrement: true, constraints: { primaryKey: true, nullable: false } }
+              - column: { name: tenant_id, type: BIGINT, constraints: { nullable: false } }
+              - column: { name: product_id, type: BIGINT, constraints: { nullable: false } }
+              - column: { name: seller_id, type: BIGINT }
+              - column: { name: unit_stock, type: INT, constraints: { nullable: false } }
+              - column: { name: created_date, type: TIMESTAMP }
+              - column: { name: modified_date, type: TIMESTAMP }
+        - addForeignKeyConstraint: { constraintName: fk_productunitstock_tenant, baseTableName: product_unit_stock, baseColumnNames: tenant_id, referencedTableName: tenant, referencedColumnNames: id }
+        - addForeignKeyConstraint: { constraintName: fk_productunitstock_product, baseTableName: product_unit_stock, baseColumnNames: product_id, referencedTableName: products, referencedColumnNames: id }
+        - addForeignKeyConstraint: { constraintName: fk_productunitstock_seller, baseTableName: product_unit_stock, baseColumnNames: seller_id, referencedTableName: seller, referencedColumnNames: id }
+        - addUniqueConstraint:
+            constraintName: uq_product_unit_stock_product_seller
+            tableName: product_unit_stock
+            columnNames: product_id, seller_id
+      rollback:
+        - dropTable: { tableName: product_unit_stock }
+
+  - changeSet:
+      id: 143-4-product-listing-option-sale-pause
+      author: oclyx
+      comment: "FEATURE_2612_13 D62 · D63: product_listing_option.sale_pause (MASTER_SOLD_OUT · CHANNEL, null = selling)."
+      changes:
+        - addColumn:
+            tableName: product_listing_option
+            columns:
+              - column:
+                  name: sale_pause
+                  type: VARCHAR(20)
+      rollback:
+        - dropColumn: { tableName: product_listing_option, columnName: sale_pause }

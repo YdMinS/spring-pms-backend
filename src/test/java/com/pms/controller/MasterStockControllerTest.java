@@ -1,10 +1,10 @@
 package com.pms.controller;
 
 import com.pms.common.BaseIntegrationTest;
-import com.pms.domain.MasterStockMode;
 import com.pms.dto.response.MasterStockBatchResponse;
 import com.pms.dto.response.MasterStockResult;
-import com.pms.dto.response.MasterUnitStockResponse;
+import com.pms.dto.response.ReleasePreviewResponse;
+import com.pms.dto.response.SoldOutPreviewResponse;
 import com.pms.exception.MasterStockStateChangedException;
 import com.pms.service.masterstock.MasterStockService;
 import org.junit.jupiter.api.Test;
@@ -14,16 +14,16 @@ import org.springframework.http.MediaType;
 import java.util.List;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * MasterStockController security (401/403/200) and the empty-ids 400 (FEATURE_2612_03 / E1~E6 · PLAN §3-9).
+ * MasterStockController security (401/403/200) and the empty-ids 400 (FEATURE_2612_03 / E1 · E2 · E6,
+ * FEATURE_2612_13 / E1P · E2P · E7).
  * The service is a {@code @MockBean} — the stock rules are covered by {@code MasterStockServiceImplTest}.
  */
 public class MasterStockControllerTest extends BaseIntegrationTest {
@@ -72,7 +72,7 @@ public class MasterStockControllerTest extends BaseIntegrationTest {
 
     @Test
     public void testReleaseSoldOutReturnsOkForAdmin() throws Exception {
-        given(masterStockService.release(any())).willReturn(new MasterStockBatchResponse(List.of(RESULT)));
+        given(masterStockService.release(any(), anyBoolean())).willReturn(new MasterStockBatchResponse(List.of(RESULT)));
 
         mockMvc.perform(post("/api/admin/master-products/sold-out/release").contentType(MediaType.APPLICATION_JSON).content("{\"masterIds\":[1]}")
                 .header("Authorization", "Bearer " + adminToken))
@@ -82,82 +82,13 @@ public class MasterStockControllerTest extends BaseIntegrationTest {
 
     @Test
     public void testReleaseSoldOutReturnsConflictWhenStateChanged() throws Exception {
-        given(masterStockService.release(any())).willThrow(new MasterStockStateChangedException());
+        given(masterStockService.release(any(), anyBoolean())).willThrow(new MasterStockStateChangedException());
 
         mockMvc.perform(post("/api/admin/master-products/sold-out/release").contentType(MediaType.APPLICATION_JSON).content("{\"masterIds\":[1]}")
                 .header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.status").value("FAILURE"))
                 .andExpect(jsonPath("$.message").value("그 사이 품절 상태가 바뀐 마스터가 있어 아무것도 바꾸지 않았습니다. 새로 불러온 뒤 다시 골라 주세요."));
-    }
-
-    @Test
-    public void testGetUnitStocksRequiresAuth() throws Exception {
-        mockMvc.perform(get("/api/admin/master-products/1/unit-stocks"))
-                .andExpect(status().isUnauthorized());
-    }
-
-    @Test
-    public void testGetUnitStocksForbiddenForUser() throws Exception {
-        mockMvc.perform(get("/api/admin/master-products/1/unit-stocks")
-                .header("Authorization", "Bearer " + userToken))
-                .andExpect(status().isForbidden());
-    }
-
-    @Test
-    public void testGetUnitStocksReturnsOkForAdmin() throws Exception {
-        given(masterStockService.getUnitStocks(1L)).willReturn(new MasterUnitStockResponse(1L, MasterStockMode.ACTUAL, true, List.of()));
-
-        mockMvc.perform(get("/api/admin/master-products/1/unit-stocks")
-                .header("Authorization", "Bearer " + adminToken))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("SUCCESS"));
-    }
-
-    @Test
-    public void testSaveUnitStocksRequiresAuth() throws Exception {
-        mockMvc.perform(put("/api/admin/master-products/1/unit-stocks").contentType(MediaType.APPLICATION_JSON).content("{\"units\":[{\"productId\":10,\"unitStock\":4}],\"release\":false}"))
-                .andExpect(status().isUnauthorized());
-    }
-
-    @Test
-    public void testSaveUnitStocksForbiddenForUser() throws Exception {
-        mockMvc.perform(put("/api/admin/master-products/1/unit-stocks").contentType(MediaType.APPLICATION_JSON).content("{\"units\":[{\"productId\":10,\"unitStock\":4}],\"release\":false}")
-                .header("Authorization", "Bearer " + userToken))
-                .andExpect(status().isForbidden());
-    }
-
-    @Test
-    public void testSaveUnitStocksReturnsOkForAdmin() throws Exception {
-        given(masterStockService.saveUnitStocks(eq(1L), any())).willReturn(RESULT);
-
-        mockMvc.perform(put("/api/admin/master-products/1/unit-stocks").contentType(MediaType.APPLICATION_JSON).content("{\"units\":[{\"productId\":10,\"unitStock\":4}],\"release\":false}")
-                .header("Authorization", "Bearer " + adminToken))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("SUCCESS"));
-    }
-
-    @Test
-    public void testChangeStockModeRequiresAuth() throws Exception {
-        mockMvc.perform(put("/api/admin/master-products/1/stock-mode").contentType(MediaType.APPLICATION_JSON).content("{\"stockMode\":\"ACTUAL\",\"units\":[{\"productId\":10,\"unitStock\":4}]}"))
-                .andExpect(status().isUnauthorized());
-    }
-
-    @Test
-    public void testChangeStockModeForbiddenForUser() throws Exception {
-        mockMvc.perform(put("/api/admin/master-products/1/stock-mode").contentType(MediaType.APPLICATION_JSON).content("{\"stockMode\":\"ACTUAL\",\"units\":[{\"productId\":10,\"unitStock\":4}]}")
-                .header("Authorization", "Bearer " + userToken))
-                .andExpect(status().isForbidden());
-    }
-
-    @Test
-    public void testChangeStockModeReturnsOkForAdmin() throws Exception {
-        given(masterStockService.changeStockMode(eq(1L), any())).willReturn(RESULT);
-
-        mockMvc.perform(put("/api/admin/master-products/1/stock-mode").contentType(MediaType.APPLICATION_JSON).content("{\"stockMode\":\"ACTUAL\",\"units\":[{\"productId\":10,\"unitStock\":4}]}")
-                .header("Authorization", "Bearer " + adminToken))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("SUCCESS"));
     }
 
     @Test
@@ -175,9 +106,78 @@ public class MasterStockControllerTest extends BaseIntegrationTest {
 
     @Test
     public void testReleaseChannelSoldOutReturnsOkForAdmin() throws Exception {
-        given(masterStockService.releaseChannel(eq(1L), eq(5L), any())).willReturn(RESULT);
+        given(masterStockService.releaseChannel(eq(1L), eq(5L))).willReturn(RESULT);
 
         mockMvc.perform(post("/api/admin/master-products/1/channels/5/sold-out/release")
+                .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("SUCCESS"));
+    }
+
+    @Test
+    public void testSoldOutPreviewRequiresAuth() throws Exception {
+        mockMvc.perform(post("/api/admin/master-products/sold-out/preview").contentType(MediaType.APPLICATION_JSON).content("{\"masterIds\":[1]}"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    public void testSoldOutPreviewForbiddenForUser() throws Exception {
+        mockMvc.perform(post("/api/admin/master-products/sold-out/preview").contentType(MediaType.APPLICATION_JSON).content("{\"masterIds\":[1]}")
+                .header("Authorization", "Bearer " + userToken))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    public void testSoldOutPreviewReturnsOkForAdmin() throws Exception {
+        given(masterStockService.soldOutPreview(any())).willReturn(new SoldOutPreviewResponse(List.of(), List.of()));
+
+        mockMvc.perform(post("/api/admin/master-products/sold-out/preview").contentType(MediaType.APPLICATION_JSON).content("{\"masterIds\":[1]}")
+                .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("SUCCESS"));
+    }
+
+    @Test
+    public void testReleasePreviewRequiresAuth() throws Exception {
+        mockMvc.perform(post("/api/admin/master-products/sold-out/release/preview").contentType(MediaType.APPLICATION_JSON).content("{\"masterIds\":[1]}"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    public void testReleasePreviewForbiddenForUser() throws Exception {
+        mockMvc.perform(post("/api/admin/master-products/sold-out/release/preview").contentType(MediaType.APPLICATION_JSON).content("{\"masterIds\":[1]}")
+                .header("Authorization", "Bearer " + userToken))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    public void testReleasePreviewReturnsOkForAdmin() throws Exception {
+        given(masterStockService.releasePreview(any())).willReturn(new ReleasePreviewResponse(List.of()));
+
+        mockMvc.perform(post("/api/admin/master-products/sold-out/release/preview").contentType(MediaType.APPLICATION_JSON).content("{\"masterIds\":[1]}")
+                .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("SUCCESS"));
+    }
+
+    @Test
+    public void testPauseChannelRequiresAuth() throws Exception {
+        mockMvc.perform(post("/api/admin/master-products/1/channels/5/pause"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    public void testPauseChannelForbiddenForUser() throws Exception {
+        mockMvc.perform(post("/api/admin/master-products/1/channels/5/pause")
+                .header("Authorization", "Bearer " + userToken))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    public void testPauseChannelReturnsOkForAdmin() throws Exception {
+        given(masterStockService.pauseChannel(1L, 5L)).willReturn(RESULT);
+
+        mockMvc.perform(post("/api/admin/master-products/1/channels/5/pause")
                 .header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("SUCCESS"));

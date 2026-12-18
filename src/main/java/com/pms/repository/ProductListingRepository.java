@@ -4,6 +4,7 @@ import com.pms.domain.Platform;
 import com.pms.domain.ProductListing;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -167,6 +168,17 @@ public interface ProductListingRepository extends JpaRepository<ProductListing, 
      * @return List of ProductListing cells across all given masters
      */
     List<ProductListing> findByMasterProductIdIn(Collection<Long> masterProductIds);
+
+    /**
+     * {@link #findByMasterProductIdIn} with the seller fetched in the same query (FEATURE_2612_13 / D66 — the paused
+     * option list prints the seller name per cell; {@code seller} is LAZY, so waking it per cell would be an N+1).
+     * Tenant-filtered by {@code @TenantId} automatically.
+     *
+     * @param masterProductIds ids of the parent MasterProducts
+     * @return ProductListing cells across all given masters, seller loaded
+     */
+    @EntityGraph(attributePaths = "seller")
+    List<ProductListing> findWithSellerByMasterProductIdIn(Collection<Long> masterProductIds);
 
     /**
      * FEATURE_2610_13 / D117: the cells of ONE sales channel = the account's seller + the account's platform.

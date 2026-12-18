@@ -294,7 +294,7 @@ public class CoupangOrderCancelAdapter implements OrderCancelAdapter {
             log.warn("주문취소 write-back 실패 (쿠팡 취소는 성공): {}", e.getMessage());
             return;
         }
-        // FEATURE_2612_03 / D40 · D43: unit stock follows the saved cancel quantity — values captured before the save
+        // FEATURE_2612_03 / D40 · D43: the product stock is recomputed from the saved cancel quantity (FEATURE_2612_13 / D38) — values captured before the save
         // (the lines are detached here, so no entity is passed).
         try {
             for (int i = 0; i < updated.size(); i++) {

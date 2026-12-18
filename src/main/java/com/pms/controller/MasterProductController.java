@@ -190,7 +190,11 @@ public class MasterProductController {
     @SecurityRequirement(name = "bearerAuth")
     public ResponseEntity<ResponseDTO<MasterProductResponse>> updateMasterProduct(
             @PathVariable Long id, @Valid @RequestBody MasterProductUpdateRequest request) {
-        return ResponseEntity.ok(ResponseDTO.success(masterProductService.updateMasterProduct(id, request)));
+        MasterProductResponse body = masterProductService.updateMasterProduct(id, request);
+        // 🔴 FEATURE_2612_13 / D84: regeneration runs AFTER the master save has committed, as in updateComposition (2609_64/D12) —
+        // propagateOne opens REQUIRES_NEW per cell and must not wait on the rows the save still holds. Failures are only counted.
+        masterPropagationService.propagate(id);
+        return ResponseEntity.ok(ResponseDTO.success(body));
     }
 
     @PutMapping("/{id}/composition")

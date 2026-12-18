@@ -35,7 +35,7 @@ public class MasterProductComponent {
 
     /**
      * Unit stock of this component product for an ACTUAL-mode master (FEATURE_2612_03 / D26). null = not entered
-     * (ALWAYS_STOCKED masters). Option stock is computed from it by {@code UnitStockCalculator} only.
+     * (ALWAYS_STOCKED masters). Not read since FEATURE_2612_13 / D10 — the product stock lives in {@code product_unit_stock}; the column stays until a later cleanup.
      */
     @Column(name = "unit_stock")
     private Integer unitStock;

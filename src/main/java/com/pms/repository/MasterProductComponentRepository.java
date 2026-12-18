@@ -51,11 +51,18 @@ public interface MasterProductComponentRepository extends JpaRepository<MasterPr
             + "where c.product.id in :productIds")
     List<Object[]> findChannelListingIdsByProductIds(@Param("productIds") Collection<Long> productIds);
 
+    /**
+     * (productId, sellerId) pairs: the sellers of the listings of every master using these products (FEATURE_2612_13 /
+     * D80 ②). Tenant-filtered through {@code ProductListing} ({@code @TenantId}).
+     */
+    @Query("select distinct c.product.id, pl.seller.id from MasterProductComponent c, ProductListing pl where pl.masterProduct = c.masterProduct and c.product.id in :productIds")
+    List<Object[]> findListingSellersByProductIdIn(@Param("productIds") Collection<Long> productIds);
+
     void deleteByMasterProductId(Long masterProductId);
 
     /**
      * Pessimistic write lock on every component row of one master, product id ascending (FEATURE_2612_03 / R17 ·
-     * D46). Every change of unit stock or shortage takes this lock first; it is released at transaction end.
+     * D46). Composition edits and master stock endpoints take this lock first; the product stock lock comes after it (FEATURE_2612_13 / R1); it is released at transaction end.
      *
      * <p>🔴 Call it only through {@code MasterStockRecalculator.lockComponents}. No {@code join fetch} here — it
      * would lock the product rows too.</p>

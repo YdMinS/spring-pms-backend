@@ -365,21 +365,18 @@ class ListingOptionServiceTest {
 
         assertThatThrownBy(() -> service.setOptionStocks(5L, List.of(new OptionStock(50L, 3))))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessage("실제 재고 모드 마스터는 판매채널 재고 숫자를 넣을 수 없습니다(품절 · 품절 해제만)");
+                .hasMessage("실제 재고 모드 마스터는 판매채널 재고 숫자를 넣을 수 없습니다(이 채널 일시 정지 · 재개만)");
         verify(productListingOptionRepository, never()).saveAll(any());
     }
 
     @Test
-    void testSetOptionStocksAcceptsZeroForActualMaster() {
+    void testSetOptionStocksRejectsZeroForActualMaster() {
         givenActualMasterListing();
 
-        service.setOptionStocks(5L, List.of(new OptionStock(50L, 0)));
-
-        ArgumentCaptor<List<ProductListingOption>> saved = ArgumentCaptor.forClass(List.class);
-        verify(productListingOptionRepository).saveAll(saved.capture());
-        assertThat(saved.getValue()).hasSize(1);
-        assertThat(saved.getValue().get(0).getId()).isEqualTo(50L);
-        assertThat(saved.getValue().get(0).getStockQuantity()).isZero();
+        assertThatThrownBy(() -> service.setOptionStocks(5L, List.of(new OptionStock(50L, 0))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("실제 재고 모드 마스터는 판매채널 재고 숫자를 넣을 수 없습니다(이 채널 일시 정지 · 재개만)");
+        verify(productListingOptionRepository, never()).saveAll(any());
     }
 
     // (i) D5: above the master's stock → 400, and nothing is saved (validation precedes saveAll).

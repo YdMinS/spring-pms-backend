@@ -33,6 +33,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 import org.springframework.boot.test.autoconfigure.orm.jpa.TestEntityManager;
 import org.springframework.boot.test.mock.mockito.MockBean;
+import com.pms.service.masterstock.ProductStockSync;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.ActiveProfiles;
 
@@ -67,6 +68,7 @@ class LotLedgerServiceImplTest {
     @MockBean private SalesStatsService salesStatsService;
     @MockBean private OrderLineExpander orderLineExpander;
     @MockBean private CostBasisResolver costBasisResolver;
+    @MockBean private ProductStockSync productStockSync;
     @Autowired private StockAllocationRepository stockAllocationRepository;
 
     private Seller sellerA;

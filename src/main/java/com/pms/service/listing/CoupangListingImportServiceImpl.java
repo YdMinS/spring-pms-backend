@@ -34,6 +34,7 @@ import com.pms.service.ListingAssetService;
 import com.pms.service.coupang.SyncWindow;
 import com.pms.service.lotteon.LotteonNoticeConverter;
 import com.pms.service.masterstock.MasterStockRecalculator;
+import com.pms.service.masterstock.NewChannelOptionStock;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -101,8 +102,9 @@ public class CoupangListingImportServiceImpl implements CoupangListingImportServ
     private final ListingMarketSyncService listingMarketSyncService;
     /** FEATURE_2611_27: the market-value groups of the imported product. */
     private final ListingMarketValueService listingMarketValueService;
-    /** FEATURE_2612_03 / D45: an ACTUAL master recomputes its option stocks after the import (no push). */
+    /** FEATURE_2612_03 / D45: the stock state after the import (FEATURE_2612_13 / D82: the ACTUAL recompute and push go through {@link NewChannelOptionStock}). */
     private final MasterStockRecalculator masterStockRecalculator;
+    private final NewChannelOptionStock newChannelOptionStock;
 
     /**
      * Self proxy: {@code importListing} 은 트랜잭션 밖에서 {@link #importInTransaction} 을 <b>프록시 경유로</b>
@@ -217,6 +219,8 @@ public class CoupangListingImportServiceImpl implements CoupangListingImportServ
             assertCoversComponents(spec, componentIds);
         }
 
+        NewChannelOptionStock.Baseline baseline = newChannelOptionStock.before(masterProductId);
+
         // --- 1) master options first: creating one propagates to the master's OTHER cells (intended), and
         //        this cell does not exist yet, so it cannot be touched by that propagation.
         List<KnownOption> known = loadMasterOptions(masterProductId);
@@ -314,11 +318,6 @@ public class CoupangListingImportServiceImpl implements CoupangListingImportServ
                     .categoryNotices(keepsOwnCategory ? emptyToNull(market.notices()) : null)
                     .build());
         }
-        // FEATURE_2612_03 / D26: an ACTUAL master's option stocks follow its unit stock (no push — the import never
-        // sends stock).
-        if (ctx.master().getStockMode() == MasterStockMode.ACTUAL) {
-            masterStockRecalculator.writeOptionStocks(ctx.master().getId());
-        }
         masterStockRecalculator.writeStockState(ctx.master().getId());
 
         // 마켓에 더 이상 없는 잔여 옵션은 <b>비활성</b>으로 내린다 — 🔴 지우지 않는다(규칙 42 + order_line ·
@@ -333,6 +332,8 @@ public class CoupangListingImportServiceImpl implements CoupangListingImportServ
         }
         // Flush so the reused seam reads the options/BOM we just wrote.
         productListingRepository.flush();
+        // FEATURE_2612_13 / D82: an ACTUAL master computes and sends the imported options right away; a reused option keeps its pause.
+        newChannelOptionStock.after(baseline, reusedOptionIds);
 
         // --- 5) 자동생성(썸네일·상세·판매가)은 이 트랜잭션이 커밋된 뒤 importListing 이 돌린다 — 사진 없는
         //        물품이 셀까지 되돌리면 안 되기 때문이다. generated/assetsGenerated 도 거기서 채운다.

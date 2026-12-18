@@ -1,6 +1,7 @@
 package com.pms.dto.common;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.pms.dto.response.PausedOptionView;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -8,6 +9,7 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 
 import java.time.Instant;
+import java.util.List;
 
 @Getter
 @Builder
@@ -32,6 +34,17 @@ public class ResponseDTO<T> {
 
     @Schema(description = "Response timestamp", example = "2024-01-01T00:00:00Z")
     private String timestamp;
+
+    @Schema(description = "Paused channel options left after a stock rise (FEATURE_2612_13 / D66)")
+    private List<PausedOptionView> pausedOptions;
+
+    /**
+     * FEATURE_2612_13 / D66 · R7: attaches the paused options collected during a human save. Called only by
+     * {@code PausedOptionsResponseAdvice} on a success body.
+     */
+    public void attachPausedOptions(List<PausedOptionView> options) {
+        this.pausedOptions = options;
+    }
 
     public static <T> ResponseDTO<T> success(T data) {
         return ResponseDTO.<T>builder()

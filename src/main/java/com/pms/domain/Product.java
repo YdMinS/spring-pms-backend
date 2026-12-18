@@ -96,4 +96,21 @@ public class Product extends BaseEntity {
 
     @Column(name = "active")
     private Boolean active;
+
+    /**
+     * FEATURE_2612_13 / D10 · D28: this product keeps an actual stock ({@code product_unit_stock}) in every master that
+     * uses it. false = counted as always in stock.
+     */
+    @Builder.Default
+    @Column(name = "actual_stock", nullable = false)
+    private boolean actualStock = false;
+
+    /** FEATURE_2612_13 / D2: true = one number per seller, false = 「판매자 통합」 (one number for every seller). */
+    @Builder.Default
+    @Column(name = "stock_per_seller", nullable = false)
+    private boolean stockPerSeller = false;
+
+    /** FEATURE_2612_13 / D42 · D61: when the actual stock was switched on — order lines created since then count. */
+    @Column(name = "actual_stock_since")
+    private LocalDateTime actualStockSince;
 }

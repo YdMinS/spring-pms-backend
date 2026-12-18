@@ -17,6 +17,7 @@ import com.pms.repository.MasterProductRepository;
 import com.pms.repository.ProductListingOptionRepository;
 import com.pms.repository.ProductListingRepository;
 import com.pms.repository.SellerRepository;
+import com.pms.service.masterstock.NewChannelOptionStock;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -25,6 +26,8 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -52,6 +55,7 @@ class ChannelAddServiceTest {
     @Mock private CategoryMappingRepository categoryMappingRepository;
     @Mock private MasterPlatformCategoryRepository masterPlatformCategoryRepository;
     @Mock private ListingAssetService listingAssetService;
+    @Mock private NewChannelOptionStock newChannelOptionStock;
     @InjectMocks private ChannelAddServiceImpl service;
 
     private static final Long MASTER_ID = 1L;
@@ -213,5 +217,33 @@ class ChannelAddServiceTest {
 
         verify(productListingRepository, never()).save(any());
         verify(listingAssetService, never()).regenerateAssets(any());
+    }
+
+    /** FEATURE_2612_13 / D81: the copy is wrapped by before → … → after on the same master. */
+    @Test
+    void testAddChannelWrapsCopyWithNewOptionStock() {
+        given(masterProductRepository.findScopedById(MASTER_ID)).willReturn(Optional.of(master()));
+        given(productListingRepository.existsByMasterProductIdAndSellerIdAndPlatform(MASTER_ID, SELLER_ID, Platform.COUPANG))
+                .willReturn(false);
+        given(masterProductOptionRepository.findByMasterProductId(MASTER_ID))
+                .willReturn(List.of(masterOption(10L, "1세트"), masterOption(20L, "2세트")));
+        given(sellerRepository.findById(SELLER_ID)).willReturn(Optional.of(Seller.builder().id(SELLER_ID).build()));
+        given(categoryMappingRepository.existsByCategoryIdAndPlatform(CATEGORY_ID, Platform.COUPANG)).willReturn(true);
+        given(productListingRepository.save(any())).willAnswer(inv ->
+                ((ProductListing) inv.getArgument(0)).toBuilder().id(50L).build());
+        given(productListingOptionRepository.save(any())).willAnswer(inv ->
+                ((ProductListingOption) inv.getArgument(0)).toBuilder().id(60L).build());
+        NewChannelOptionStock.Baseline baseline =
+                new NewChannelOptionStock.Baseline(MASTER_ID, true, false, Set.of(), Map.of());
+        given(newChannelOptionStock.before(MASTER_ID)).willReturn(baseline);
+
+        service.addChannel(MASTER_ID, request());
+
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(newChannelOptionStock, productListingRepository,
+                listingAssetService);
+        order.verify(newChannelOptionStock).before(MASTER_ID);
+        order.verify(productListingRepository).save(any());
+        order.verify(listingAssetService).regenerateAssets(any());
+        order.verify(newChannelOptionStock).after(baseline, List.of());
     }
 }
