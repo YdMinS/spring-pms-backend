@@ -3,6 +3,7 @@ package com.pms.service.order;
 import com.pms.domain.MarketplaceAccount;
 import com.pms.domain.MasterProduct;
 import com.pms.domain.MasterProductOption;
+import com.pms.domain.MasterStockState;
 import com.pms.domain.Order;
 import com.pms.domain.OrderLine;
 import com.pms.domain.OrderShipment;
@@ -193,13 +194,34 @@ class OrderDetailServiceImplTest {
                 "2종 묶음", List.of(
                         new OrderDetailResponse.LineProduct(41L, "노란 수세미", "products/41.png", 3),
                         new OrderDetailResponse.LineProduct(42L, "초록 수세미", null, 6)),
-                null));
+                null, "IN_STOCK"));
         @SuppressWarnings("unchecked")
         ArgumentCaptor<ToIntFunction<OrderLine>> unitCount = ArgumentCaptor.forClass(ToIntFunction.class);
         verify(orderLineExpander).expand(eq(List.of(linkedLine)), unitCount.capture());
         assertThat(unitCount.getValue().applyAsInt(linkedLine)).isEqualTo(3);
         // No authentication in a unit test = not an admin (D20).
         assertThat(detail.admin()).isFalse();
+    }
+
+    /** A linked line carries its master's stored sold-out state (FEATURE_2612_12 / D5 · D27). */
+    @Test
+    void testLinkedLineCarriesTheMasterStockState() {
+        given(orderLineRepository.findWithAccountAndSellerById(11L)).willReturn(Optional.of(lineA));
+        given(orderLineRepository.findByOrder_IdOrderByIdAsc(ORDER_ID)).willReturn(List.of(lineA));
+        given(orderQueryService.rows(List.of(lineA))).willReturn(List.of());
+        given(orderShipmentRepository.findByOrder_IdOrderByIdAsc(ORDER_ID)).willReturn(List.of());
+        given(orderLineExpander.expand(eq(List.of(lineA)), any())).willReturn(Map.of(11L, linked(11L,
+                new OrderLineExpander.ExpandedProduct(41L, "노란 수세미", 1, null))));
+        given(masterProductOptionRepository.findWithMasterProductByIdIn(List.of(MASTER_OPTION_ID)))
+                .willReturn(List.of(MasterProductOption.builder().id(MASTER_OPTION_ID).name("2종 묶음")
+                        .masterProduct(MasterProduct.builder().id(80L).name("수세미 세트")
+                                .stockState(MasterStockState.SOLD_OUT).build())
+                        .build()));
+
+        OrderDetailResponse detail = service.byOrderLine(11L);
+
+        assertThat(detail.lineMasters().get(0).masterStockState()).isEqualTo("SOLD_OUT");
+        assertThat(detail.lineMasters().get(0).masterProductId()).isEqualTo(80L);
     }
 
     /** A broken link carries only the reason — the outbound confirm screen's codes (D5). */
@@ -225,10 +247,10 @@ class OrderDetailServiceImplTest {
         OrderDetailResponse detail = service.byOrderLine(21L);
 
         assertThat(detail.lineMasters()).containsExactly(
-                new OrderDetailResponse.LineMaster(21L, null, null, null, List.of(), "UNMAPPED_OPTION"),
-                new OrderDetailResponse.LineMaster(22L, null, null, null, List.of(), "NO_MASTER_OPTION"),
-                new OrderDetailResponse.LineMaster(23L, null, null, null, List.of(), "EMPTY_BOM"),
-                new OrderDetailResponse.LineMaster(24L, null, null, null, List.of(), "UNMAPPED_OPTION"));
+                new OrderDetailResponse.LineMaster(21L, null, null, null, List.of(), "UNMAPPED_OPTION", null),
+                new OrderDetailResponse.LineMaster(22L, null, null, null, List.of(), "NO_MASTER_OPTION", null),
+                new OrderDetailResponse.LineMaster(23L, null, null, null, List.of(), "EMPTY_BOM", null),
+                new OrderDetailResponse.LineMaster(24L, null, null, null, List.of(), "UNMAPPED_OPTION", null));
         verify(masterProductOptionRepository, never()).findWithMasterProductByIdIn(any());
     }
 

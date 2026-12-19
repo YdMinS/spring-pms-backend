@@ -139,6 +139,8 @@ class MasterProductServiceTest {
     @Mock private SalePauseWriter salePauseWriter;
     @Mock private NewChannelOptionStock newChannelOptionStock;
     @Mock private com.pms.service.masterstock.ProductStockReader productStockReader;
+    // FEATURE_2612_12 / D30: the cancel-requested accounts of the master detail.
+    @Mock private com.pms.repository.OrderCancelActionRepository orderCancelActionRepository;
     @InjectMocks private MasterProductServiceImpl service;
 
     @org.junit.jupiter.api.BeforeEach
@@ -536,6 +538,20 @@ class MasterProductServiceTest {
         assertThat(counts.inStock()).isZero();
         assertThat(counts.partial()).isEqualTo(4);
         assertThat(counts.soldOut()).isZero();
+    }
+
+    // FEATURE_2612_12 / D30: the single fetch carries the cancel-requested accounts as the repository returns them.
+    @Test
+    void getMasterProduct_carriesCancelRequestedAccountIds() {
+        MasterProduct master = MasterProduct.builder().id(1L).name("마스터A").active(true).build();
+        given(masterProductRepository.findScopedById(1L)).willReturn(Optional.of(master));
+        given(componentRepository.findByMasterProductId(1L)).willReturn(List.of());
+        given(optionRepository.findByMasterProductId(1L)).willReturn(List.of());
+        given(orderCancelActionRepository.findCancelRequestedAccountIds(1L)).willReturn(List.of(7L, 9L));
+
+        MasterProductResponse response = service.getMasterProduct(1L);
+
+        assertThat(response.getCancelRequestedAccountIds()).containsExactly(7L, 9L);
     }
 
     @Test
