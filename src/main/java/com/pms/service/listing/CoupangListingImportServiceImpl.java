@@ -300,7 +300,8 @@ public class CoupangListingImportServiceImpl implements CoupangListingImportServ
                     // start out equal. Without this the cell would look "아직 안 밀림" from its first day.
                     .marketPrice(market.salePrice())
                     .marketPriceAt(LocalDateTime.now(SyncWindow.KST))
-                    // FEATURE_2612_03 / D45: an ACTUAL master's channel option carries no number of its own.
+                    // FEATURE_2612_13 / D81 · D82: an ACTUAL master's channel option is created without a number;
+                    // NewChannelOptionStock.after (around importAndRead) then writes the master's numbers.
                     .stockQuantity(ctx.master().getStockMode() == MasterStockMode.ACTUAL
                             ? null : market.stockQuantity())
                     .platformOptionId(market.vendorItemId())
