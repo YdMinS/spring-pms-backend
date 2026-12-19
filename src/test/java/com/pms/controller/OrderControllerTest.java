@@ -446,6 +446,7 @@ class OrderControllerTest extends BaseIntegrationTest {
                 .andExpect(jsonPath("$.data.lineMasters[1].products[0].imageUrl").value("products/y.png"))
                 .andExpect(jsonPath("$.data.lineMasters[1].products[0].quantity").value(6))
                 .andExpect(jsonPath("$.data.lineMasters[1].unexpandedReason").doesNotExist())
+                .andExpect(jsonPath("$.data.lineMasters[1].masterStockState").value("IN_STOCK"))
                 // The same line as an order list row: name × real quantity and the master names (FEATURE_2611_30 / D30).
                 .andExpect(jsonPath("$.data.lines[1].components[0].productName").value("노란 수세미"))
                 .andExpect(jsonPath("$.data.lines[1].components[0].quantity").value(6))

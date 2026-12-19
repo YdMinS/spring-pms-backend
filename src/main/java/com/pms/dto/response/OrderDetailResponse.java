@@ -79,9 +79,11 @@ public record OrderDetailResponse(
      * @param products          the component products, BOM order — empty when {@code unexpandedReason} is set
      * @param unexpandedReason  null = linked; otherwise why the link is broken ({@code UNMAPPED_OPTION} ·
      *                          {@code NO_MASTER_OPTION} · {@code EMPTY_BOM} — the outbound confirm screen's codes)
+     * @param masterStockState  the master's {@code master_product.stock_state} name ({@code IN_STOCK} · {@code PARTIAL} · {@code SOLD_OUT}) — null when {@code unexpandedReason} is set (FEATURE_2612_12 / D5 · D27)
      */
     public record LineMaster(Long orderLineId, Long masterProductId, String masterProductName,
-                             String masterOptionName, List<LineProduct> products, String unexpandedReason) {
+                             String masterOptionName, List<LineProduct> products, String unexpandedReason,
+                             String masterStockState) {
     }
 
     /**

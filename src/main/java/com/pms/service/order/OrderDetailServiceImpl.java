@@ -49,6 +49,7 @@ import java.util.stream.Collectors;
  * <p>🔴 The master product · master option · components of a line come from {@link OrderLineExpander} — the same
  * expansion and Coupang fallback as stock out and the purchase list, never a name match (FEATURE_2611_15 / D9).
  * <p>{@code admin} = the caller holds {@code ROLE_ADMIN} (FEATURE_2611_15 / D20) — one judgement for both reads.
+ * <p>Each line master carries its master's stored sold-out state ({@code masterStockState}) — the order detail asks the master sold-out after a sold-out cancel only when it is not {@code SOLD_OUT} (FEATURE_2612_12 / D5 · D27).
  */
 @Service
 @RequiredArgsConstructor
@@ -114,7 +115,7 @@ public class OrderDetailServiceImpl implements OrderDetailService {
                 OrderLineExpander.Failure failure = expansion == null
                         ? OrderLineExpander.Failure.UNMAPPED_OPTION : expansion.failure();
                 result.add(new OrderDetailResponse.LineMaster(line.getId(), null, null, null, List.of(),
-                        failure.name()));
+                        failure.name(), null));
                 continue;
             }
             MasterProductOption option = masterOptions.get(expansion.masterOptionId());
@@ -128,7 +129,8 @@ public class OrderDetailServiceImpl implements OrderDetailService {
                             .map(product -> new OrderDetailResponse.LineProduct(product.productId(),
                                     product.productName(), product.imageUrl(), product.quantity()))
                             .toList(),
-                    null));
+                    null,
+                    master == null || master.getStockState() == null ? null : master.getStockState().name()));
         }
         return result;
     }
