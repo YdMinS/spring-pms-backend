@@ -54,6 +54,7 @@ import com.pms.repository.MasterProductOptionItemRepository;
 import com.pms.repository.MasterProductOptionRepository;
 import com.pms.repository.MasterProductRepository;
 import com.pms.repository.MasterUnitShortageRepository;
+import com.pms.repository.OrderCancelActionRepository;
 import com.pms.repository.PackageRepository;
 import com.pms.repository.ProductListingOptionRepository;
 import com.pms.repository.ProductListingRepository;
@@ -168,6 +169,8 @@ public class MasterProductServiceImpl implements MasterProductService {
     private final MasterShortageReader masterShortageReader;
     /** FEATURE_2612_03 / D55: deletes the shortages of a product dropped from the composition. */
     private final MasterUnitShortageRepository masterUnitShortageRepository;
+    /** FEATURE_2612_12 / D29 · D30: the accounts whose seller cancel the market took but the order sync has not read yet. */
+    private final OrderCancelActionRepository orderCancelActionRepository;
 
     private static final String IMAGE_STORAGE_CATEGORY = "master";
 
@@ -266,13 +269,15 @@ public class MasterProductServiceImpl implements MasterProductService {
 
     @Override
     public MasterProductResponse getMasterProduct(Long id) {
-        // Single-fetch path only computes the registration name (2~3 extra queries per master). The list
-        // path (mapToResponse) leaves it null to avoid an N×3 query amplification (32).
+        // Single-fetch path only computes the registration name (2~3 extra queries per master) and the
+        // cancel-requested accounts (one query, FEATURE_2612_12 / D30). The list path (mapToResponse) leaves
+        // both null to avoid an N×3 query amplification (32).
         MasterProduct master = requireScopedMaster(id);
         // 69: master-level suffix = master override ?? system (no channel/seller context — see resolveForMaster).
         return mapToResponse(master).toBuilder()
                 .registrationName(registrationNameGenerator.generate(
                         master, optionCheckSuffixResolver.resolveForMaster(master)))
+                .cancelRequestedAccountIds(orderCancelActionRepository.findCancelRequestedAccountIds(id))
                 .build();
     }
 

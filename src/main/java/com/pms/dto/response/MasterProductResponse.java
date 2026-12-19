@@ -72,6 +72,9 @@ public class MasterProductResponse {
             example = "IN_STOCK", nullable = true)
     private String stockState;
 
+    @Schema(description = "FEATURE_2612_12 / D30: marketplace account ids with a succeeded seller cancel the order sync has not read yet (single fetch only; null on the list and save responses)", nullable = true)
+    private List<Long> cancelRequestedAccountIds;
+
     @Getter
     @NoArgsConstructor
     @AllArgsConstructor
