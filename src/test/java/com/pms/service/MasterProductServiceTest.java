@@ -32,6 +32,7 @@ import com.pms.dto.response.MasterCategoryResponse;
 import com.pms.dto.response.MasterOptionResponse;
 import com.pms.dto.response.MasterProductResponse;
 import com.pms.dto.response.MasterStockStateCountsResponse;
+import com.pms.dto.response.SoldOutChannelLine;
 import com.pms.exception.ResourceNotFoundException;
 import com.pms.exception.ValidationException;
 import com.pms.repository.CarrierRateRepository;
@@ -141,6 +142,8 @@ class MasterProductServiceTest {
     @Mock private com.pms.service.masterstock.ProductStockReader productStockReader;
     // FEATURE_2612_12 / D30: the cancel-requested accounts of the master detail.
     @Mock private com.pms.repository.OrderCancelActionRepository orderCancelActionRepository;
+    // FEATURE_2612_16 / D9: the computed sold-out state and the sold-out channels of the list.
+    @Mock private com.pms.service.masterstock.MasterStockStateReader masterStockStateReader;
     @InjectMocks private MasterProductServiceImpl service;
 
     @org.junit.jupiter.api.BeforeEach
@@ -502,21 +505,21 @@ class MasterProductServiceTest {
 
     @Test
     void list_stockStatePassedToTheQuery() {
-        given(masterProductRepository.findAllScoped(eq(MasterStockState.SOLD_OUT), any(Pageable.class)))
+        given(masterProductRepository.findAllScoped(eq("SOLD_OUT"), any(Pageable.class)))
                 .willReturn(new PageImpl<>(List.of(), PageRequest.of(0, 25), 0));
         MasterProductQuery query = new MasterProductQuery();
         query.setStockState(MasterStockState.SOLD_OUT);
 
         service.getMasterProducts(query);
 
-        verify(masterProductRepository).findAllScoped(eq(MasterStockState.SOLD_OUT), any(Pageable.class));
+        verify(masterProductRepository).findAllScoped(eq("SOLD_OUT"), any(Pageable.class));
     }
 
     @Test
     void getStockStateCounts_blankSearchCountsEverything() {
-        given(masterProductRepository.countByStockState()).willReturn(List.of(
-                new Object[] {MasterStockState.IN_STOCK, 2L},
-                new Object[] {MasterStockState.SOLD_OUT, 1L}));
+        given(masterProductRepository.countByStockState("IN_STOCK")).willReturn(2L);
+        given(masterProductRepository.countByStockState("PARTIAL")).willReturn(0L);
+        given(masterProductRepository.countByStockState("SOLD_OUT")).willReturn(1L);
 
         MasterStockStateCountsResponse counts = service.getStockStateCounts(" ");
 
@@ -524,13 +527,14 @@ class MasterProductServiceTest {
         assertThat(counts.inStock()).isEqualTo(2);
         assertThat(counts.partial()).isZero();
         assertThat(counts.soldOut()).isEqualTo(1);
-        verify(masterProductRepository, never()).countByStockStateMatching(any());
+        verify(masterProductRepository, never()).countByStockStateMatching(any(), any());
     }
 
     @Test
     void getStockStateCounts_searchTrimmedAndDelegated() {
-        given(masterProductRepository.countByStockStateMatching("커피"))
-                .willReturn(List.<Object[]>of(new Object[] {MasterStockState.PARTIAL, 4L}));
+        given(masterProductRepository.countByStockStateMatching("커피", "IN_STOCK")).willReturn(0L);
+        given(masterProductRepository.countByStockStateMatching("커피", "PARTIAL")).willReturn(4L);
+        given(masterProductRepository.countByStockStateMatching("커피", "SOLD_OUT")).willReturn(0L);
 
         MasterStockStateCountsResponse counts = service.getStockStateCounts(" 커피 ");
 
@@ -538,6 +542,37 @@ class MasterProductServiceTest {
         assertThat(counts.inStock()).isZero();
         assertThat(counts.partial()).isEqualTo(4);
         assertThat(counts.soldOut()).isZero();
+    }
+
+    // FEATURE_2612_16 / D6: only a PARTIAL master carries its sold-out channels; the others an empty list, never null.
+    @Test
+    void list_partialMasterCarriesSoldOutChannels() {
+        givenPage(MasterProduct.builder().id(1L).name("A").active(true).build(),
+                MasterProduct.builder().id(2L).name("B").active(true).build());
+        SoldOutChannelLine line = new SoldOutChannelLine(5L, "COUPANG", "판매자A", 3, 1);
+        given(masterStockStateReader.states(List.of(1L, 2L)))
+                .willReturn(Map.of(1L, MasterStockState.PARTIAL, 2L, MasterStockState.IN_STOCK));
+        given(masterStockStateReader.soldOutChannels(List.of(1L))).willReturn(Map.of(1L, List.of(line)));
+
+        List<MasterProductResponse> rows = service.getMasterProducts(new MasterProductQuery()).getContent();
+
+        assertThat(rows.get(0).getStockState()).isEqualTo("PARTIAL");
+        assertThat(rows.get(0).getSoldOutChannels()).containsExactly(line);
+        assertThat(rows.get(1).getStockState()).isEqualTo("IN_STOCK");
+        assertThat(rows.get(1).getSoldOutChannels()).isNotNull().isEmpty();
+    }
+
+    @Test
+    void getMasterProduct_carriesComputedStateWithoutChannels() {
+        MasterProduct master = MasterProduct.builder().id(1L).name("마스터A").active(true)
+                .stockState(MasterStockState.IN_STOCK).build();
+        given(masterProductRepository.findScopedById(1L)).willReturn(Optional.of(master));
+        given(masterStockStateReader.states(List.of(1L))).willReturn(Map.of(1L, MasterStockState.SOLD_OUT));
+
+        MasterProductResponse response = service.getMasterProduct(1L);
+
+        assertThat(response.getStockState()).isEqualTo("SOLD_OUT");
+        assertThat(response.getSoldOutChannels()).isNull();
     }
 
     // FEATURE_2612_12 / D30: the single fetch carries the cancel-requested accounts as the repository returns them.

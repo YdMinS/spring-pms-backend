@@ -421,6 +421,42 @@ class MasterProductControllerTest extends BaseIntegrationTest {
                 .andExpect(jsonPath("$.data.content[0].name").value("탭필터품절"));
     }
 
+    @Test
+    void list_partialTab_returnsSoldOutChannels() throws Exception {
+        Seller seller = sellerRepository.findAll().stream()
+                .filter(found -> "행복상회".equals(found.getSellerName())).findFirst().orElseThrow();
+        MasterProduct master = masterProductRepository.save(MasterProduct.builder()
+                .name("채널품절탭").active(true).stockState(MasterStockState.IN_STOCK).build());
+        ProductListing listing = productListingRepository.save(ProductListing.builder()
+                .platform(Platform.COUPANG).name("채널품절탭").seller(seller).masterProduct(master)
+                .status(ListingStatus.SELLING).build());
+        productListingOptionRepository.save(ProductListingOption.builder().productListing(listing)
+                .optionName("1개").sellingPrice(new BigDecimal("1000")).stockQuantity(0).build());
+        productListingOptionRepository.save(ProductListingOption.builder().productListing(listing)
+                .optionName("2개").sellingPrice(new BigDecimal("2000")).build());
+
+        mockMvc.perform(get(PATH).param("search", "채널품절탭").param("stockState", "PARTIAL")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content.length()").value(1))
+                .andExpect(jsonPath("$.data.content[0].stockState").value("PARTIAL"))
+                .andExpect(jsonPath("$.data.content[0].soldOutChannels[0].platform").value("COUPANG"))
+                .andExpect(jsonPath("$.data.content[0].soldOutChannels[0].sellerName").value("행복상회"))
+                .andExpect(jsonPath("$.data.content[0].soldOutChannels[0].optionCount").value(2))
+                .andExpect(jsonPath("$.data.content[0].soldOutChannels[0].soldOutOptionCount").value(1));
+    }
+
+    @Test
+    void list_noToken_returns401() throws Exception {
+        mockMvc.perform(get(PATH)).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void list_userToken_returns403() throws Exception {
+        mockMvc.perform(get(PATH).header("Authorization", "Bearer " + userToken))
+                .andExpect(status().isForbidden());
+    }
+
     // ------------------------------------------------------------- create master authority
 
     @Test

@@ -3,6 +3,7 @@ package com.pms.service.order;
 import com.pms.domain.MarketplaceAccount;
 import com.pms.domain.MasterProduct;
 import com.pms.domain.MasterProductOption;
+import com.pms.domain.MasterStockState;
 import com.pms.domain.Order;
 import com.pms.domain.OrderLine;
 import com.pms.domain.OrderShipment;
@@ -19,6 +20,7 @@ import com.pms.repository.ShipmentParcelItemRepository;
 import com.pms.repository.ShipmentParcelRepository;
 import com.pms.service.MarketDirectDelivery;
 import com.pms.service.coupang.OrderQueryService;
+import com.pms.service.masterstock.MasterStockStateReader;
 import com.pms.service.packing.ParcelTimes;
 import com.pms.service.stock.OrderLineExpander;
 import com.pms.service.stock.OrderLineExpander.LineExpansion;
@@ -49,7 +51,7 @@ import java.util.stream.Collectors;
  * <p>🔴 The master product · master option · components of a line come from {@link OrderLineExpander} — the same
  * expansion and Coupang fallback as stock out and the purchase list, never a name match (FEATURE_2611_15 / D9).
  * <p>{@code admin} = the caller holds {@code ROLE_ADMIN} (FEATURE_2611_15 / D20) — one judgement for both reads.
- * <p>Each line master carries its master's stored sold-out state ({@code masterStockState}) — the order detail asks the master sold-out after a sold-out cancel only when it is not {@code SOLD_OUT} (FEATURE_2612_12 / D5 · D27).
+ * <p>Each line master carries its master's computed sold-out state ({@code masterStockState}) — the order detail asks the master sold-out after a sold-out cancel only when it is not {@code SOLD_OUT} (FEATURE_2612_12 / D5 · D27).
  */
 @Service
 @RequiredArgsConstructor
@@ -65,6 +67,7 @@ public class OrderDetailServiceImpl implements OrderDetailService {
     private final OrderQueryService orderQueryService;
     private final OrderLineExpander orderLineExpander;
     private final MasterProductOptionRepository masterProductOptionRepository;
+    private final MasterStockStateReader masterStockStateReader;
 
     @Override
     public OrderDetailResponse byOrderLine(Long orderLineId) {
@@ -108,6 +111,15 @@ public class OrderDetailServiceImpl implements OrderDetailService {
     private List<OrderDetailResponse.LineMaster> lineMasters(List<OrderLine> lines) {
         Map<Long, LineExpansion> expansions = orderLineExpander.expand(lines, OrderLine::purchasableQty);
         Map<Long, MasterProductOption> masterOptions = masterOptions(expansions.values());
+        // FEATURE_2612_16 / D20: one computed-state read for the masters of all lines.
+        Map<Long, MasterStockState> states = masterStockStateReader.states(lines.stream()
+                .map(line -> expansions.get(line.getId()))
+                .filter(expansion -> expansion != null && !expansion.failed())
+                .map(expansion -> masterOptions.get(expansion.masterOptionId()))
+                .filter(option -> option != null && option.getMasterProduct() != null)
+                .map(option -> option.getMasterProduct().getId())
+                .distinct()
+                .toList());
         List<OrderDetailResponse.LineMaster> result = new ArrayList<>();
         for (OrderLine line : lines) {
             LineExpansion expansion = expansions.get(line.getId());
@@ -120,6 +132,7 @@ public class OrderDetailServiceImpl implements OrderDetailService {
             }
             MasterProductOption option = masterOptions.get(expansion.masterOptionId());
             MasterProduct master = option == null ? null : option.getMasterProduct();
+            MasterStockState stockState = master == null ? null : states.get(master.getId());
             result.add(new OrderDetailResponse.LineMaster(
                     line.getId(),
                     master == null ? null : master.getId(),
@@ -130,7 +143,7 @@ public class OrderDetailServiceImpl implements OrderDetailService {
                                     product.productName(), product.imageUrl(), product.quantity()))
                             .toList(),
                     null,
-                    master == null || master.getStockState() == null ? null : master.getStockState().name()));
+                    stockState == null ? null : stockState.name()));
         }
         return result;
     }
