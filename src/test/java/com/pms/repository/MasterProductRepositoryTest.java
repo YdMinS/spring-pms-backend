@@ -1,11 +1,14 @@
 package com.pms.repository;
 
 import com.pms.common.TestJpaConfig;
+import com.pms.domain.ListingStatus;
 import com.pms.domain.MasterProduct;
+import com.pms.domain.MasterProductOption;
 import com.pms.domain.MasterStockState;
 import com.pms.domain.Platform;
 import com.pms.domain.ProductListing;
 import com.pms.domain.ProductListingOption;
+import com.pms.domain.SalePause;
 import com.pms.domain.Seller;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -17,9 +20,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -135,7 +136,7 @@ class MasterProductRepositoryTest {
         em.persist(master("다", MasterStockState.SOLD_OUT));
         em.flush();
 
-        assertThat(repository.findAllScoped(MasterStockState.PARTIAL, PageRequest.of(0, 25)).getContent())
+        assertThat(repository.findAllScoped("PARTIAL", PageRequest.of(0, 25)).getContent())
                 .extracting(MasterProduct::getName).containsExactly("나");
         assertThat(repository.findAllScoped(null, PageRequest.of(0, 25)).getTotalElements()).isEqualTo(3);
     }
@@ -147,21 +148,22 @@ class MasterProductRepositoryTest {
         em.persist(master("녹차 품절", MasterStockState.SOLD_OUT));
         em.flush();
 
-        Page<MasterProduct> hits = repository.searchPage("커피", MasterStockState.SOLD_OUT, PageRequest.of(0, 25));
+        Page<MasterProduct> hits = repository.searchPage("커피", "SOLD_OUT", PageRequest.of(0, 25));
 
         assertThat(hits.getContent()).extracting(MasterProduct::getName).containsExactly("커피 품절");
         assertThat(hits.getTotalElements()).isEqualTo(1);
     }
 
     @Test
-    void countByStockState_groupsByState() {
+    void countByStockState_countsOneState() {
         em.persist(master("가", MasterStockState.IN_STOCK));
         em.persist(master("나", MasterStockState.IN_STOCK));
         em.persist(master("다", MasterStockState.SOLD_OUT));
         em.flush();
 
-        assertThat(toCounts(repository.countByStockState()))
-                .isEqualTo(Map.of(MasterStockState.IN_STOCK, 2L, MasterStockState.SOLD_OUT, 1L));
+        assertThat(repository.countByStockState("IN_STOCK")).isEqualTo(2);
+        assertThat(repository.countByStockState("PARTIAL")).isZero();
+        assertThat(repository.countByStockState("SOLD_OUT")).isEqualTo(1);
     }
 
     @Test
@@ -171,8 +173,123 @@ class MasterProductRepositoryTest {
         em.persist(master("녹차 품절", MasterStockState.SOLD_OUT));
         em.flush();
 
-        assertThat(toCounts(repository.countByStockStateMatching("커피")))
-                .isEqualTo(Map.of(MasterStockState.SOLD_OUT, 1L, MasterStockState.IN_STOCK, 1L));
+        assertThat(repository.countByStockStateMatching("커피", "SOLD_OUT")).isEqualTo(1);
+        assertThat(repository.countByStockStateMatching("커피", "IN_STOCK")).isEqualTo(1);
+        assertThat(repository.countByStockStateMatching("커피", "PARTIAL")).isZero();
+    }
+
+    // ------------------------------------------------------------- computed state (FEATURE_2612_16 / D9)
+
+    @Test
+    void findAllScoped_channelZeroOptionIsPartial() {
+        Seller seller = seller();
+        MasterProduct a = em.persist(master("가", MasterStockState.IN_STOCK));
+        options(listing(a, seller, Platform.COUPANG, ListingStatus.SELLING), 0, null);
+        MasterProduct b = em.persist(master("나", MasterStockState.IN_STOCK));
+        options(listing(b, seller, Platform.COUPANG, ListingStatus.SELLING), 0);
+        options(listing(b, seller, Platform.NAVER, ListingStatus.SELLING), (Integer) null);
+        em.flush();
+
+        assertThat(tab("PARTIAL")).containsExactlyInAnyOrder("가", "나");
+        assertThat(tab("IN_STOCK")).isEmpty();
+    }
+
+    @Test
+    void findAllScoped_everyCountedOptionZeroIsSoldOut() {
+        Seller seller = seller();
+        MasterProduct a = em.persist(master("가", MasterStockState.IN_STOCK));
+        options(listing(a, seller, Platform.COUPANG, ListingStatus.SELLING), 0);
+        options(listing(a, seller, Platform.NAVER, ListingStatus.SELLING), 0);
+        MasterProduct b = em.persist(master("나", MasterStockState.SOLD_OUT));
+        options(listing(b, seller, Platform.COUPANG, ListingStatus.SELLING), (Integer) null);
+        MasterProduct c = em.persist(master("다", MasterStockState.PARTIAL));
+        options(listing(c, seller, Platform.COUPANG, ListingStatus.SELLING), 0);
+        em.flush();
+
+        assertThat(tab("SOLD_OUT")).containsExactlyInAnyOrder("가", "나", "다");
+        assertThat(tab("PARTIAL")).isEmpty();
+    }
+
+    @Test
+    void findAllScoped_draftListingIsNotCounted() {
+        Seller seller = seller();
+        MasterProduct a = em.persist(master("가", MasterStockState.IN_STOCK));
+        options(listing(a, seller, Platform.COUPANG, ListingStatus.SELLING), 0);
+        options(listing(a, seller, Platform.NAVER, ListingStatus.DRAFT), (Integer) null);
+        MasterProduct b = em.persist(master("나", MasterStockState.IN_STOCK));
+        options(listing(b, seller, Platform.COUPANG, ListingStatus.DRAFT), 0);
+        em.flush();
+
+        assertThat(tab("SOLD_OUT")).containsExactly("가");
+        assertThat(tab("IN_STOCK")).containsExactly("나");
+    }
+
+    @Test
+    void findAllScoped_inactiveOptionIsNotCounted() {
+        MasterProduct a = em.persist(master("가", MasterStockState.IN_STOCK));
+        ProductListing cell = listing(a, seller(), Platform.COUPANG, ListingStatus.SELLING);
+        options(cell, 0);
+        em.persist(option(cell, null).active(false).build());
+        em.flush();
+
+        assertThat(tab("SOLD_OUT")).containsExactly("가");
+    }
+
+    @Test
+    void findAllScoped_pausedOptionIsZero() {
+        MasterProduct a = em.persist(master("가", MasterStockState.IN_STOCK));
+        ProductListing cell = listing(a, seller(), Platform.COUPANG, ListingStatus.SELLING);
+        em.persist(option(cell, 5).salePause(SalePause.CHANNEL).build());
+        options(cell, 5);
+        em.flush();
+
+        assertThat(tab("PARTIAL")).containsExactly("가");
+    }
+
+    @Test
+    void findAllScoped_emptyChannelStockFollowsTheMasterOption() {
+        Seller seller = seller();
+        MasterProduct a = em.persist(master("가", MasterStockState.IN_STOCK));
+        MasterProductOption masterOption = em.persist(MasterProductOption.builder()
+                .masterProduct(a).name("6입").stockQuantity(0).build());
+        em.persist(option(listing(a, seller, Platform.COUPANG, ListingStatus.SELLING), null)
+                .masterProductOption(masterOption).build());
+        MasterProduct b = em.persist(master("나", MasterStockState.IN_STOCK));
+        options(listing(b, seller, Platform.COUPANG, ListingStatus.SELLING), (Integer) null);
+        em.flush();
+
+        assertThat(tab("SOLD_OUT")).containsExactly("가");
+        assertThat(tab("IN_STOCK")).containsExactly("나");
+    }
+
+    @Test
+    void searchPage_channelSoldOutMasterIsFoundInItsTab() {
+        Seller seller = seller();
+        for (String name : List.of("커피 채널품절", "녹차 채널품절")) {
+            MasterProduct master = em.persist(master(name, MasterStockState.IN_STOCK));
+            options(listing(master, seller, Platform.COUPANG, ListingStatus.SELLING), 0, null);
+        }
+        em.flush();
+
+        Page<MasterProduct> hits = repository.searchPage("커피", "PARTIAL", PageRequest.of(0, 25));
+
+        assertThat(hits.getContent()).extracting(MasterProduct::getName).containsExactly("커피 채널품절");
+        assertThat(hits.getTotalElements()).isEqualTo(1);
+    }
+
+    @Test
+    void countByStockState_tabsNeverOverlap() {
+        Seller seller = seller();
+        em.persist(master("가", MasterStockState.IN_STOCK));
+        MasterProduct b = em.persist(master("나", MasterStockState.IN_STOCK));
+        options(listing(b, seller, Platform.COUPANG, ListingStatus.SELLING), 0, null);
+        MasterProduct c = em.persist(master("다", MasterStockState.IN_STOCK));
+        options(listing(c, seller, Platform.COUPANG, ListingStatus.SELLING), 0);
+        em.flush();
+
+        assertThat(repository.countByStockState("IN_STOCK")).isEqualTo(1);
+        assertThat(repository.countByStockState("PARTIAL")).isEqualTo(1);
+        assertThat(repository.countByStockState("SOLD_OUT")).isEqualTo(1);
     }
 
     @Test
@@ -221,12 +338,32 @@ class MasterProductRepositoryTest {
         return MasterProduct.builder().name(name).active(true).stockState(state).build();
     }
 
-    private static Map<MasterStockState, Long> toCounts(List<Object[]> rows) {
-        Map<MasterStockState, Long> counts = new HashMap<>();
-        for (Object[] row : rows) {
-            counts.put((MasterStockState) row[0], (Long) row[1]);
+    /** Names of the masters in one tab. */
+    private List<String> tab(String stockState) {
+        return repository.findAllScoped(stockState, PageRequest.of(0, 25)).getContent().stream()
+                .map(MasterProduct::getName).toList();
+    }
+
+    private Seller seller() {
+        return em.persist(Seller.builder().sellerName("셀러A").businessRegistration("111-11-11111").build());
+    }
+
+    private ProductListing listing(MasterProduct master, Seller seller, Platform platform, ListingStatus status) {
+        return em.persist(ProductListing.builder()
+                .seller(seller).platform(platform).name(master.getName()).masterProduct(master).status(status).build());
+    }
+
+    /** An active, unpaused channel option without a master option. */
+    private static ProductListingOption.ProductListingOptionBuilder option(ProductListing cell, Integer stock) {
+        return ProductListingOption.builder()
+                .productListing(cell).optionName("옵션").sellingPrice(new BigDecimal("10000")).stockQuantity(stock);
+    }
+
+    /** One active option per stock. */
+    private void options(ProductListing cell, Integer... stocks) {
+        for (Integer stock : stocks) {
+            em.persist(option(cell, stock).build());
         }
-        return counts;
     }
 
     /**

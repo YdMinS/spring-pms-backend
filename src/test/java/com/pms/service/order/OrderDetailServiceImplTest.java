@@ -24,6 +24,7 @@ import com.pms.repository.OrderShipmentRepository;
 import com.pms.repository.ShipmentParcelItemRepository;
 import com.pms.repository.ShipmentParcelRepository;
 import com.pms.service.coupang.OrderQueryService;
+import com.pms.service.masterstock.MasterStockStateReader;
 import com.pms.service.stock.OrderLineExpander;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -63,6 +64,7 @@ class OrderDetailServiceImplTest {
     @Mock private OrderQueryService orderQueryService;
     @Mock private OrderLineExpander orderLineExpander;
     @Mock private MasterProductOptionRepository masterProductOptionRepository;
+    @Mock private MasterStockStateReader masterStockStateReader;
 
     @InjectMocks private OrderDetailServiceImpl service;
 
@@ -187,6 +189,7 @@ class OrderDetailServiceImplTest {
                 new OrderLineExpander.ExpandedProduct(42L, "초록 수세미", 6, null))));
         given(masterProductOptionRepository.findWithMasterProductByIdIn(List.of(MASTER_OPTION_ID)))
                 .willReturn(List.of(masterOption()));
+        given(masterStockStateReader.states(List.of(80L))).willReturn(Map.of(80L, MasterStockState.IN_STOCK));
 
         OrderDetailResponse detail = service.byOrderLine(11L);
 
@@ -203,7 +206,7 @@ class OrderDetailServiceImplTest {
         assertThat(detail.admin()).isFalse();
     }
 
-    /** A linked line carries its master's stored sold-out state (FEATURE_2612_12 / D5 · D27). */
+    /** A linked line carries its master's computed sold-out state (FEATURE_2612_12 / D5 · D27). */
     @Test
     void testLinkedLineCarriesTheMasterStockState() {
         given(orderLineRepository.findWithAccountAndSellerById(11L)).willReturn(Optional.of(lineA));
@@ -215,8 +218,9 @@ class OrderDetailServiceImplTest {
         given(masterProductOptionRepository.findWithMasterProductByIdIn(List.of(MASTER_OPTION_ID)))
                 .willReturn(List.of(MasterProductOption.builder().id(MASTER_OPTION_ID).name("2종 묶음")
                         .masterProduct(MasterProduct.builder().id(80L).name("수세미 세트")
-                                .stockState(MasterStockState.SOLD_OUT).build())
+                                .stockState(MasterStockState.IN_STOCK).build())
                         .build()));
+        given(masterStockStateReader.states(List.of(80L))).willReturn(Map.of(80L, MasterStockState.SOLD_OUT));
 
         OrderDetailResponse detail = service.byOrderLine(11L);
 

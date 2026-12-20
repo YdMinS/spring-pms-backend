@@ -40,6 +40,7 @@ import com.pms.dto.response.MasterProductByComponentsResponse;
 import com.pms.dto.response.MasterProductResponse;
 import com.pms.dto.response.MasterStockStateCountsResponse;
 import com.pms.dto.response.SellerStockLine;
+import com.pms.dto.response.SoldOutChannelLine;
 import com.pms.exception.ValidationException;
 import com.pms.exception.ResourceNotFoundException;
 import com.pms.repository.CarrierRateRepository;
@@ -76,6 +77,7 @@ import com.pms.service.listing.shipping.ShippingOverrideKeys;
 import com.pms.service.masterstock.MasterChannelStocks;
 import com.pms.service.masterstock.MasterShortageReader;
 import com.pms.service.masterstock.MasterStockRecalculator;
+import com.pms.service.masterstock.MasterStockStateReader;
 import com.pms.service.masterstock.NewChannelOptionStock;
 import com.pms.service.masterstock.ProductStockReader;
 import com.pms.service.masterstock.SalePauseWriter;
@@ -96,7 +98,6 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
-import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -171,6 +172,8 @@ public class MasterProductServiceImpl implements MasterProductService {
     private final MasterUnitShortageRepository masterUnitShortageRepository;
     /** FEATURE_2612_12 / D29 · D30: the accounts whose seller cancel the market took but the order sync has not read yet. */
     private final OrderCancelActionRepository orderCancelActionRepository;
+    /** FEATURE_2612_16 / D9 · D6: the computed sold-out state and the sold-out channels of the list. */
+    private final MasterStockStateReader masterStockStateReader;
 
     private static final String IMAGE_STORAGE_CATEGORY = "master";
 
@@ -194,7 +197,7 @@ public class MasterProductServiceImpl implements MasterProductService {
                 Math.max(query.getPage(), 0), normalizeSize(query.getSize()), parseSort(query.getSort()));
         String keyword = query.getSearch() == null ? null : query.getSearch().trim();
 
-        MasterStockState stockState = query.getStockState();
+        String stockState = query.getStockState() == null ? null : query.getStockState().name();
 
         Page<MasterProduct> masters = (keyword == null || keyword.isEmpty())
                 ? masterProductRepository.findAllScoped(stockState, pageable)
@@ -213,10 +216,17 @@ public class MasterProductServiceImpl implements MasterProductService {
         Map<Long, Set<Long>> lockedByMaster = marketLockedOptionIds(ids);
         // FEATURE_2612_03 / D57: one shortage read for the page's masters only.
         Map<Long, Map<Long, Integer>> shortByMaster = masterShortageReader.shortUnitsByMaster(ids);
+        // FEATURE_2612_16 / D9 · D6: one state read for the page, the channels of its PARTIAL masters only.
+        Map<Long, MasterStockState> states = masterStockStateReader.states(ids);
+        Map<Long, List<SoldOutChannelLine>> soldOutChannels = masterStockStateReader.soldOutChannels(
+                ids.stream().filter(id -> states.get(id) == MasterStockState.PARTIAL).toList());
         return masters.map(master -> {
             MasterProductResponse response = mapToResponse(
                     master, lockedByMaster.getOrDefault(master.getId(), Set.of()),
-                    shortByMaster.getOrDefault(master.getId(), Map.of()));
+                    shortByMaster.getOrDefault(master.getId(), Map.of()), states.get(master.getId()))
+                    .toBuilder()
+                    .soldOutChannels(soldOutChannels.getOrDefault(master.getId(), List.of()))
+                    .build();
             String cover = coverByMaster.get(master.getId());
             return cover != null ? response.toBuilder().sourceImageUrl(cover).build() : response;
         });
@@ -254,17 +264,16 @@ public class MasterProductServiceImpl implements MasterProductService {
     @Override
     public MasterStockStateCountsResponse getStockStateCounts(String search) {
         String keyword = search == null ? null : search.trim();
-        List<Object[]> rows = (keyword == null || keyword.isEmpty())
-                ? masterProductRepository.countByStockState()
-                : masterProductRepository.countByStockStateMatching(keyword);
-        Map<MasterStockState, Long> counts = new EnumMap<>(MasterStockState.class);
-        for (Object[] row : rows) {
-            counts.put((MasterStockState) row[0], (Long) row[1]);
-        }
-        long inStock = counts.getOrDefault(MasterStockState.IN_STOCK, 0L);
-        long partial = counts.getOrDefault(MasterStockState.PARTIAL, 0L);
-        long soldOut = counts.getOrDefault(MasterStockState.SOLD_OUT, 0L);
+        long inStock = countStockState(keyword, MasterStockState.IN_STOCK);
+        long partial = countStockState(keyword, MasterStockState.PARTIAL);
+        long soldOut = countStockState(keyword, MasterStockState.SOLD_OUT);
         return new MasterStockStateCountsResponse(inStock + partial + soldOut, inStock, partial, soldOut);
+    }
+
+    private long countStockState(String keyword, MasterStockState state) {
+        return (keyword == null || keyword.isEmpty())
+                ? masterProductRepository.countByStockState(state.name())
+                : masterProductRepository.countByStockStateMatching(keyword, state.name());
     }
 
     @Override
@@ -1879,16 +1888,18 @@ public class MasterProductServiceImpl implements MasterProductService {
         Set<Long> lockedOptionIds = marketLockedOptionIds(List.of(master.getId()))
                 .getOrDefault(master.getId(), Set.of());
         return mapToResponse(master, lockedOptionIds, masterShortageReader.shortUnitsByMaster(List.of(master.getId()))
-                .getOrDefault(master.getId(), Map.of()));
+                .getOrDefault(master.getId(), Map.of()),
+                masterStockStateReader.states(List.of(master.getId())).get(master.getId()));
     }
 
     /**
      * @param lockedOptionIds option ids of this master that are live on a marketplace (84) — the list path
      *                    passes its batched judgement so the flag is never quietly reported as false
      * @param shortUnitsByProduct unshipped shortage units of this master by component product (FEATURE_2612_03 / D47)
+     * @param stockState computed sold-out state of this master (FEATURE_2612_16 / D9), null = not known
      */
     private MasterProductResponse mapToResponse(MasterProduct master, Set<Long> lockedOptionIds,
-                                                Map<Long, Integer> shortUnitsByProduct) {
+                                                Map<Long, Integer> shortUnitsByProduct, MasterStockState stockState) {
         Long id = master.getId();
         List<MasterProductComponent> components = componentRepository.findByMasterProductId(id);
         List<MasterProductOption> options = optionRepository.findByMasterProductId(id);
@@ -1972,7 +1983,7 @@ public class MasterProductServiceImpl implements MasterProductService {
                 .components(componentResponses)
                 .options(optionResponses)
                 .stockMode(master.getStockMode())
-                .stockState(master.getStockState() == null ? null : master.getStockState().name())
+                .stockState(stockState == null ? null : stockState.name())
                 .shortageUnits(shortUnitsByProduct.values().stream().mapToInt(Integer::intValue).sum())
                 .build();
     }

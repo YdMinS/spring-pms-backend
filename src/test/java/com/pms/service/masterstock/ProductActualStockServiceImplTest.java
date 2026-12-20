@@ -79,6 +79,7 @@ class ProductActualStockServiceImplTest {
     @Mock private SalePauseWriter salePauseWriter;
     @Mock private MasterStockRecalculator masterStockRecalculator;
     @Mock private ProductStockReader productStockReader;
+    @Mock private MasterStockStateReader masterStockStateReader;
     @Mock private ChannelStockPushService channelStockPushService;
     @Mock private TransactionTemplate transactionTemplate;
     @InjectMocks private ProductActualStockServiceImpl service;
@@ -254,8 +255,7 @@ class ProductActualStockServiceImplTest {
     void testTurnOffReleaseMasterKeepsChannelPauseAsZero() {
         givenProduct(product(10L, true, false));
         givenMastersUsing10(master(7L, MasterStockMode.ACTUAL));
-        given(masterProductRepository.findStockStatesByIdIn(List.of(7L)))
-                .willReturn(List.<Object[]>of(new Object[] {7L, MasterStockState.SOLD_OUT}));
+        given(masterStockStateReader.states(List.of(7L))).willReturn(Map.of(7L, MasterStockState.SOLD_OUT));
         given(masterStockRecalculator.refreshStockMode(7L)).willReturn(MasterStockMode.ALWAYS_STOCKED);
 
         service.turnOff(new ActualStockOffRequest(List.of(10L), 7L, false));
@@ -271,8 +271,7 @@ class ProductActualStockServiceImplTest {
     void testTurnOffReleaseMasterRevivesChannelPause() {
         givenProduct(product(10L, true, false));
         givenMastersUsing10(master(7L, MasterStockMode.ACTUAL));
-        given(masterProductRepository.findStockStatesByIdIn(List.of(7L)))
-                .willReturn(List.<Object[]>of(new Object[] {7L, MasterStockState.SOLD_OUT}));
+        given(masterStockStateReader.states(List.of(7L))).willReturn(Map.of(7L, MasterStockState.SOLD_OUT));
         given(masterStockRecalculator.refreshStockMode(7L)).willReturn(MasterStockMode.ALWAYS_STOCKED);
 
         service.turnOff(new ActualStockOffRequest(List.of(10L), 7L, true));
@@ -286,12 +285,36 @@ class ProductActualStockServiceImplTest {
     void testTurnOffReleaseMasterNotSoldOutIsConflict() {
         givenProduct(product(10L, true, false));
         givenMastersUsing10(master(7L, MasterStockMode.ACTUAL));
-        given(masterProductRepository.findStockStatesByIdIn(List.of(7L)))
-                .willReturn(List.<Object[]>of(new Object[] {7L, MasterStockState.IN_STOCK}));
+        given(masterStockStateReader.states(List.of(7L))).willReturn(Map.of(7L, MasterStockState.IN_STOCK));
 
         assertThatThrownBy(() -> service.turnOff(new ActualStockOffRequest(List.of(10L), 7L, false)))
                 .isInstanceOf(MasterStockStateChangedException.class);
         verify(productRepository, never()).save(any());
+    }
+
+    /** FEATURE_2612_16 / D18: the stored column says IN_STOCK, the computed state SOLD_OUT. */
+    @Test
+    void testTurnOffReleaseAcceptsComputedSoldOut() {
+        givenProduct(product(10L, true, false));
+        givenMastersUsing10(master(7L, MasterStockMode.ACTUAL));
+        given(masterStockStateReader.states(List.of(7L))).willReturn(Map.of(7L, MasterStockState.SOLD_OUT));
+        given(masterStockRecalculator.refreshStockMode(7L)).willReturn(MasterStockMode.ALWAYS_STOCKED);
+
+        service.turnOff(new ActualStockOffRequest(List.of(10L), 7L, true));
+
+        verify(salePauseWriter).clearMaster(7L, EnumSet.allOf(SalePause.class));
+        verify(masterProductRepository, never()).findStockStatesByIdIn(any());
+    }
+
+    @Test
+    void testOffPreviewCarriesTheComputedState() {
+        givenProduct(product(10L, true, false));
+        givenMastersUsing10(master(7L, MasterStockMode.ACTUAL));
+        given(masterStockStateReader.states(List.of(7L))).willReturn(Map.of(7L, MasterStockState.PARTIAL));
+
+        ActualStockOffPreviewResponse response = service.offPreview(List.of(10L));
+
+        assertThat(response.masters().get(0).stockState()).isEqualTo("PARTIAL");
     }
 
     // ---- E13 ----

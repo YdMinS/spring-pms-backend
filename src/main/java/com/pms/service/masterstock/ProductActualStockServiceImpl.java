@@ -87,6 +87,7 @@ public class ProductActualStockServiceImpl implements ProductActualStockService 
     private final SalePauseWriter salePauseWriter;
     private final MasterStockRecalculator masterStockRecalculator;
     private final ProductStockReader productStockReader;
+    private final MasterStockStateReader masterStockStateReader;
     private final ChannelStockPushService channelStockPushService;
     private final TransactionTemplate transactionTemplate;
 
@@ -193,10 +194,9 @@ public class ProductActualStockServiceImpl implements ProductActualStockService 
         Map<Long, Map<Long, List<Long>>> targets = transactionTemplate.execute(status -> {
             masters.forEach(master -> masterStockRecalculator.lockComponents(master.getId()));
             if (releaseMasterId != null) {
-                // FEATURE_2612_04 · topic 075: a scalar read after the lock, before the first write.
-                boolean soldOut = masterProductRepository.findStockStatesByIdIn(List.of(releaseMasterId)).stream()
-                        .anyMatch(row -> row[1] == MasterStockState.SOLD_OUT);
-                if (!soldOut) {
+                // FEATURE_2612_16 / D18: the computed state, read after the lock and before the first write.
+                if (masterStockStateReader.states(List.of(releaseMasterId)).get(releaseMasterId)
+                        != MasterStockState.SOLD_OUT) {
                     throw new MasterStockStateChangedException();
                 }
             }
@@ -427,6 +427,8 @@ public class ProductActualStockServiceImpl implements ProductActualStockService 
                         masters.stream().map(MasterProduct::getId).toList()).stream()
                         .collect(Collectors.groupingBy(component -> component.getMasterProduct().getId()))
                 : Map.of();
+        Map<Long, MasterStockState> states = masterStockStateReader.states(
+                masters.stream().map(MasterProduct::getId).toList());
         Set<Long> leaving = Set.copyOf(productIds);
         return masters.stream()
                 .map(master -> {
@@ -435,9 +437,10 @@ public class ProductActualStockServiceImpl implements ProductActualStockService 
                             .map(MasterProductComponent::getProduct)
                             .noneMatch(product -> product != null && product.isActualStock()
                                     && !leaving.contains(product.getId()));
+                    MasterStockState state = states.get(master.getId());
                     return new ActualStockMasterLine(master.getId(), master.getName(),
                             master.getStockMode() == null ? null : master.getStockMode().name(),
-                            master.getStockState() == null ? null : master.getStockState().name(), becomes);
+                            state == null ? null : state.name(), becomes);
                 })
                 .toList();
     }
