@@ -3,6 +3,7 @@ package com.pms.service.listing;
 import com.pms.domain.MarketplaceAccount;
 import com.pms.domain.MasterProduct;
 import com.pms.domain.MasterProductOption;
+import com.pms.domain.MasterSaleStatus;
 import com.pms.domain.ProductListing;
 import com.pms.domain.ProductListingOption;
 import com.pms.repository.MarketplaceAccountRepository;
@@ -95,8 +96,9 @@ public class ChannelStockPushServiceImpl implements ChannelStockPushService {
         try {
             MarketplaceAccount account = resolveAccount(listing);
             Map<Long, MasterProductOption> masters = mastersById(listing);
+            MasterSaleStatus saleStatus = ListingStockPolicy.saleStatusOf(listing);
             List<StockPush> pushes = targets.stream()
-                    .map(o -> new StockPush(o, ListingStockPolicy.resolve(o, linkedMaster(o, masters))))
+                    .map(o -> new StockPush(o, ListingStockPolicy.resolve(o, linkedMaster(o, masters), saleStatus)))
                     .toList();
             return adapter.updateOptionStocks(listing, pushes, account);
         } catch (RuntimeException e) {

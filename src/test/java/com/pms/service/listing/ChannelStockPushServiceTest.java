@@ -3,6 +3,7 @@ package com.pms.service.listing;
 import com.pms.domain.MarketplaceAccount;
 import com.pms.domain.MasterProduct;
 import com.pms.domain.MasterProductOption;
+import com.pms.domain.MasterSaleStatus;
 import com.pms.domain.Platform;
 import com.pms.domain.ProductListing;
 import com.pms.domain.ProductListingOption;
@@ -110,6 +111,26 @@ class ChannelStockPushServiceTest {
                 org.assertj.core.groups.Tuple.tuple("opt13", StockPushLine.Result.SKIPPED));
         assertThat(lines.get(0).sellerName()).isEqualTo("행복상회");
         assertThat(lines.get(0).platform()).isEqualTo(Platform.LOTTEON);
+    }
+
+    // FEATURE_2612_17 / D10: a stopped master sends 0, not the stored number.
+    @Test
+    @SuppressWarnings("unchecked")
+    void push_stoppedMaster_sendsZero() {
+        ProductListing stopped = listing(Platform.LOTTEON).toBuilder()
+                .masterProduct(MasterProduct.builder().id(1L).saleStatus(MasterSaleStatus.STOPPED).build()).build();
+        given(productListingRepository.findScopedById(LISTING_ID)).willReturn(Optional.of(stopped));
+        ProductListingOption numbered = option(11L, null, "LO555_1", true);
+        options(numbered);
+        pushingAdapter(Platform.LOTTEON);
+        given(adapter.stockPushTargets(eq(stopped), anyList())).willReturn(List.of(numbered));
+        given(adapter.updateOptionStocks(eq(stopped), anyList(), eq(account))).willReturn(Map.of());
+
+        service.push(Map.of(LISTING_ID, List.of(11L)));
+
+        ArgumentCaptor<List<StockPush>> pushes = ArgumentCaptor.forClass(List.class);
+        verify(adapter).updateOptionStocks(eq(stopped), pushes.capture(), eq(account));
+        assertThat(pushes.getValue()).singleElement().extracting(StockPush::stock).isEqualTo(0);
     }
 
     // D6 · D21: a per-option refusal is that option's line only, with the market's own text.

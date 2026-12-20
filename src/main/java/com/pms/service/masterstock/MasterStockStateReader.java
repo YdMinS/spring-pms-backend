@@ -1,5 +1,6 @@
 package com.pms.service.masterstock;
 
+import com.pms.domain.MasterSaleStatus;
 import com.pms.domain.MasterStockState;
 import com.pms.domain.ProductListing;
 import com.pms.domain.ProductListingOption;
@@ -37,7 +38,10 @@ public class MasterStockStateReader {
     private final MasterProductRepository masterProductRepository;
     private final ProductListingOptionRepository productListingOptionRepository;
 
-    /** Master id → computed state, one value for every given id (neither sold out nor partial = IN_STOCK). */
+    /**
+     * Master id → state, one value for every given id: STOPPED first (FEATURE_2612_17 / D8), then SOLD_OUT, PARTIAL,
+     * else IN_STOCK.
+     */
     public Map<Long, MasterStockState> states(Collection<Long> masterIds) {
         Map<Long, MasterStockState> result = new HashMap<>();
         if (masterIds == null || masterIds.isEmpty()) {
@@ -48,6 +52,8 @@ public class MasterStockStateReader {
                 .forEach(id -> result.put(id, MasterStockState.PARTIAL));
         masterProductRepository.findIdsByStockState(masterIds, MasterStockState.SOLD_OUT.name())
                 .forEach(id -> result.put(id, MasterStockState.SOLD_OUT));
+        masterProductRepository.findIdsByStockState(masterIds, MasterStockState.STOPPED.name())
+                .forEach(id -> result.put(id, MasterStockState.STOPPED));
         return result;
     }
 
@@ -66,7 +72,8 @@ public class MasterStockStateReader {
         }
         for (List<ProductListingOption> options : byListing.values()) {
             int soldOut = (int) options.stream()
-                    .filter(option -> ListingStockPolicy.resolve(option, option.getMasterProductOption()) == 0)
+                    .filter(option -> ListingStockPolicy.resolve(option, option.getMasterProductOption(),
+                            MasterSaleStatus.SELLING) == 0)
                     .count();
             if (soldOut == 0) {
                 continue;

@@ -1090,7 +1090,7 @@ public class CoupangListingAdapter implements ListingChannel {
         }
 
         int stock(ProductListingOption option) {
-            return ListingStockPolicy.resolve(option, linked(option));
+            return ListingStockPolicy.resolve(option, linked(option), ListingStockPolicy.saleStatusOf(cell));
         }
 
         List<Map<String, Object>> images(ProductListingOption option) {
@@ -1970,9 +1970,10 @@ public class CoupangListingAdapter implements ListingChannel {
             item.put("originalPrice", originalPrice(option));
             item.put("salePrice", option.getSellingPrice());
             item.put("unitCount", 1);   // 63: unit quantity (SINGLE = 1; AB unitCount is a live-account follow-up)
-            // 102: stock = this channel's override ?? the master option's ?? 9999 (unset on both).
+            // 102: stock = this channel's override ?? the master option's ?? 9999 (0 while the master is stopped — FEATURE_2612_17).
             item.put("maximumBuyCount",
-                    ListingStockPolicy.resolve(option, linkedMaster(option, byMasterOptionId)));
+                    ListingStockPolicy.resolve(option, linkedMaster(option, byMasterOptionId),
+                            ListingStockPolicy.saleStatusOf(cell)));
             // 73: fixed item defaults (standard tax/adult/import flags).
             item.put("maximumBuyForPerson", 0);
             item.put("maximumBuyForPersonPeriod", 1);

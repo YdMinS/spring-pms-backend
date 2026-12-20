@@ -574,7 +574,8 @@ public class EsmListingAdapter implements ListingChannel {
             BigDecimal gmarket = option.getSellingPrice() == null ? BigDecimal.ZERO : option.getSellingPrice();
             BigDecimal auction = option.getAuctionSellingPrice() == null ? BigDecimal.ZERO
                     : option.getAuctionSellingPrice();
-            lines.add(new Line(option, linked, gmarket, auction, ListingStockPolicy.resolve(option, linked)));
+            lines.add(new Line(option, linked, gmarket, auction,
+                    ListingStockPolicy.resolve(option, linked, ListingStockPolicy.saleStatusOf(cell))));
         }
         return lines;
     }

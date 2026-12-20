@@ -12,6 +12,7 @@ import com.pms.domain.ProductListing;
 import com.pms.domain.ProductListingOption;
 import com.pms.domain.MasterProduct;
 import com.pms.domain.MasterProductOption;
+import com.pms.domain.MasterSaleStatus;
 import com.pms.dto.response.ListingUpdatePreviewResponse;
 import com.pms.fixture.MarketplaceAccountFixture;
 import com.pms.repository.MasterProductOptionRepository;
@@ -1514,7 +1515,12 @@ class CoupangListingAdapterTest {
      * adapter's byMasterOptionId map uses — the option name plays no part.
      */
     private int registeredMaxBuyCount(Integer channelStock, Integer masterStock) throws Exception {
-        MasterProduct master = MasterProduct.builder().id(1L).name("마스터").build();
+        return registeredMaxBuyCount(channelStock, masterStock, MasterSaleStatus.SELLING);
+    }
+
+    private int registeredMaxBuyCount(Integer channelStock, Integer masterStock, MasterSaleStatus saleStatus)
+            throws Exception {
+        MasterProduct master = MasterProduct.builder().id(1L).name("마스터").saleStatus(saleStatus).build();
         ProductListing cell = ProductListing.builder().id(100L).platform(Platform.COUPANG).name("셀")
                 .platformProductId("123456789").masterProduct(master).build();
         MasterProductOption masterOption = MasterProductOption.builder().id(5L).name("1세트")
@@ -1558,6 +1564,12 @@ class CoupangListingAdapterTest {
     @Test
     void register_channelStockZero_isSentAsZeroNotInherited() throws Exception {
         assertThat(registeredMaxBuyCount(0, 50)).isZero();
+    }
+
+    // FEATURE_2612_17 / D10: a stopped master is registered as sold out.
+    @Test
+    void register_stoppedMaster_sendsZero() throws Exception {
+        assertThat(registeredMaxBuyCount(10, 50, MasterSaleStatus.STOPPED)).isZero();
     }
 
     // ---------------------------------------------------------------- 2609_19: item price change

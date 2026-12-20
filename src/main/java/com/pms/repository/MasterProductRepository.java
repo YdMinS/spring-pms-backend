@@ -1,6 +1,7 @@
 package com.pms.repository;
 
 import com.pms.domain.MasterProduct;
+import com.pms.domain.MasterSaleStatus;
 import com.pms.domain.MasterStockMode;
 import com.pms.domain.MasterStockState;
 import org.springframework.data.domain.Page;
@@ -35,7 +36,8 @@ public interface MasterProductRepository extends JpaRepository<MasterProduct, Lo
     /**
      * The sold-out state of a master, computed at read time from the stored column and its channel options
      * (FEATURE_2612_16 / D9 · D18 · D19). Counted option = active, on a listing that is not DRAFT (D7).
-     * ⚠️ The zero rule mirrors ListingStockPolicy.resolve — change both together.
+     * ⚠️ The zero rule mirrors ListingStockPolicy.resolve — change both together. A stopped master is STOPPED_MATCH and
+     * wins over all three states (FEATURE_2612_17 / D8).
      * ❌ Do not judge the state anywhere else.
      */
     String COUNTED_ZERO = "exists (select co.id from ProductListingOption co join co.productListing cl "
@@ -56,10 +58,14 @@ public interface MasterProductRepository extends JpaRepository<MasterProduct, Lo
     String PARTIAL_MATCH = "(not " + SOLD_OUT_MATCH
             + " and (m.stockState = com.pms.domain.MasterStockState.PARTIAL or " + COUNTED_ZERO + "))";
 
+    /** A person stopped the sale of the master (FEATURE_2612_17 / D8). */
+    String STOPPED_MATCH = "m.saleStatus = com.pms.domain.MasterSaleStatus.STOPPED";
+
     String STOCK_STATE_MATCH = "(:stockState is null "
-            + "or (:stockState = 'SOLD_OUT' and " + SOLD_OUT_MATCH + ") "
-            + "or (:stockState = 'PARTIAL' and " + PARTIAL_MATCH + ") "
-            + "or (:stockState = 'IN_STOCK' and not " + SOLD_OUT_MATCH + " and not " + PARTIAL_MATCH + "))";
+            + "or (:stockState = 'STOPPED' and " + STOPPED_MATCH + ") "
+            + "or (:stockState = 'SOLD_OUT' and not " + STOPPED_MATCH + " and " + SOLD_OUT_MATCH + ") "
+            + "or (:stockState = 'PARTIAL' and not " + STOPPED_MATCH + " and " + PARTIAL_MATCH + ") "
+            + "or (:stockState = 'IN_STOCK' and not " + STOPPED_MATCH + " and not " + SOLD_OUT_MATCH + " and not " + PARTIAL_MATCH + "))";
 
     /** Tenant-scoped fetch by id. Returns empty for a cross-tenant id (Hibernate @TenantId filter). */
     @Query("select m from MasterProduct m where m.id = :id")
@@ -118,7 +124,8 @@ public interface MasterProductRepository extends JpaRepository<MasterProduct, Lo
      * <p><b>Extension point</b>: another platform's id = one more {@code or exists} here. Nothing above
      * this method (service / controller / front) knows which kind of id the keyword was (D8).</p>
      *
-     * <p>{@code stockState} narrows the match to one sold-out state (FEATURE_2612_04 / D1); null = every state.</p>
+     * <p>{@code stockState} narrows the match to one tab state (FEATURE_2612_04 / D1 · FEATURE_2612_17 / D8);
+     * null = every state.</p>
      */
     @Query(value = "select m from MasterProduct m where ("
             + KEYWORD_MATCH + ") and "
@@ -167,6 +174,25 @@ public interface MasterProductRepository extends JpaRepository<MasterProduct, Lo
     @Modifying(flushAutomatically = true)
     @Query(value = "UPDATE master_product SET stock_state = :state WHERE id = :id", nativeQuery = true)
     int updateStockState(@Param("id") Long id, @Param("state") String state);
+
+    /**
+     * The only write of {@code sale_status} (FEATURE_2612_17 / R1). Native — no tenant filter: pass ids from
+     * tenant-scoped reads only.
+     *
+     * @param status {@code MasterSaleStatus.name()}
+     */
+    @Transactional
+    @Modifying(flushAutomatically = true)
+    @Query(value = "UPDATE master_product SET sale_status = :status WHERE id = :id", nativeQuery = true)
+    int updateSaleStatus(@Param("id") Long id, @Param("status") String status);
+
+    /**
+     * The ids among {@code ids} whose master has the given sale status (FEATURE_2612_17 / R3). Scalar read — always
+     * hits the DB, never the persistence context.
+     */
+    @Query("select m.id from MasterProduct m where m.id in :ids and m.saleStatus = :saleStatus")
+    List<Long> findIdsBySaleStatus(@Param("ids") Collection<Long> ids,
+                                   @Param("saleStatus") MasterSaleStatus saleStatus);
 
     /**
      * Number of masters of <b>every tenant</b> whose standard category is {@code categoryId} (FEATURE_2610_05 / D33).

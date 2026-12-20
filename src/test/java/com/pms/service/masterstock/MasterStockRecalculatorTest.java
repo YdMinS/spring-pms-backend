@@ -4,6 +4,7 @@ import com.pms.domain.MasterProduct;
 import com.pms.domain.MasterProductComponent;
 import com.pms.domain.MasterProductOption;
 import com.pms.domain.MasterProductOptionItem;
+import com.pms.domain.MasterSaleStatus;
 import com.pms.domain.MasterStockMode;
 import com.pms.domain.MasterStockState;
 import com.pms.domain.Product;
@@ -275,6 +276,19 @@ class MasterStockRecalculatorTest {
 
         assertThat(recalculator.writeStockState(1L)).isEqualTo(MasterStockState.IN_STOCK);
         verify(masterProductRepository).updateStockState(1L, "IN_STOCK");
+    }
+
+    /** FEATURE_2612_17 / D10: the market values of a stopped master are all 0. */
+    @Test
+    void snapshot_stoppedMasterIsAllZero() {
+        MasterProductOption option = MasterProductOption.builder().id(100L).name("1개").build();
+        given(optionRepository.findByMasterProductId(1L)).willReturn(List.of(option));
+        given(productListingRepository.findByMasterProductId(1L))
+                .willReturn(List.of(ProductListing.builder().id(5L).seller(seller(1L)).build()));
+        given(productListingOptionRepository.findByProductListingId(5L)).willReturn(List.of(cellOption(50L, option, 7)));
+        given(masterProductRepository.findIdsBySaleStatus(List.of(1L), MasterSaleStatus.STOPPED)).willReturn(List.of(1L));
+
+        assertThat(recalculator.snapshot(1L)).isEqualTo(Map.of(5L, Map.of(50L, 0)));
     }
 
     @Test

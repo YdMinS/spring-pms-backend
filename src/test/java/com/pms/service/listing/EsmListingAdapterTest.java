@@ -5,6 +5,7 @@ import com.pms.domain.GeneratedProductData;
 import com.pms.domain.ListingStatus;
 import com.pms.domain.MarketplaceAccount;
 import com.pms.domain.MasterProduct;
+import com.pms.domain.MasterSaleStatus;
 import com.pms.domain.Platform;
 import com.pms.domain.PlatformCategory;
 import com.pms.domain.ProductListing;
@@ -125,6 +126,25 @@ class EsmListingAdapterTest {
         assertThat(json).contains("\"dispatchPolicyNo\":{\"gmkt\":306,\"iac\":306}");
         assertThat(json).contains("width:80%").doesNotContain("max-width");
         assertThat(json).contains("\"siteDiscount\":{\"gmkt\":true,\"iac\":true}");
+    }
+
+    // FEATURE_2612_17 / D10: every option of a stopped master goes out sold out.
+    @Test
+    void register_stoppedMaster_sendsEveryOptionSoldOut() throws Exception {
+        ProductListing stopped = cell.toBuilder()
+                .masterProduct(master.toBuilder().saleStatus(MasterSaleStatus.STOPPED).build()).build();
+        given(shippingResolver.resolve(stopped)).willReturn(shipping);
+        given(productListingOptionRepository.findByProductListingId(100L)).willReturn(List.of(
+                option(1, "빨강", "10000", "10500", 5), option(2, "파랑", "12000", "12500", 4)));
+        given(client.post(eq("/item/v1/goods"), any(), eq(key)))
+                .willReturn(JSON.readTree("{\"goodsNo\":2103374786,\"resultCode\":0}"));
+
+        adapter.register(stopped, gen, account);
+
+        ArgumentCaptor<Object> body = ArgumentCaptor.forClass(Object.class);
+        verify(client).post(eq("/item/v1/goods"), body.capture(), eq(key));
+        assertThat(JSON.writeValueAsString(body.getValue()))
+                .contains("\"isSoldOut\":true").doesNotContain("\"isSoldOut\":false");
     }
 
     @Test

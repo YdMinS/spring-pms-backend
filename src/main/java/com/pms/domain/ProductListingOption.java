@@ -141,7 +141,8 @@ public class ProductListingOption extends BaseEntity {
     /**
      * Per-channel stock override (FEATURE_2608_06 / 102). {@code null} = inherit the master option's
      * {@code stockQuantity}; if that is null too the payload falls back to 9999
-     * ({@code ListingStockPolicy.DEFAULT_STOCK_QUANTITY}). Resolution = channel ?? master ?? 9999.
+     * ({@code ListingStockPolicy.DEFAULT_STOCK_QUANTITY}). Resolution = channel ?? master ?? 9999, or 0 while the
+     * master is stopped (FEATURE_2612_17 / D10).
      *
      * <p>⚠️ D5: the override may not exceed the master option's value (ceiling = master ?? 9999) — the write
      * path rejects a larger value, and lowering the master clamps the channels that are above it. A saved or

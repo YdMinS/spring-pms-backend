@@ -767,7 +767,8 @@ public class LotteonListingAdapter implements ListingChannel {
             MasterProductOption linked = option.getMasterProductOption() == null ? null
                     : byId.get(option.getMasterProductOption().getId());
             BigDecimal price = option.getSellingPrice() == null ? BigDecimal.ZERO : option.getSellingPrice();
-            lines.add(new Line(option, linked, price, ListingStockPolicy.resolve(option, linked)));
+            lines.add(new Line(option, linked, price,
+                    ListingStockPolicy.resolve(option, linked, ListingStockPolicy.saleStatusOf(cell))));
         }
         return lines;
     }

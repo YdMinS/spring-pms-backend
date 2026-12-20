@@ -154,7 +154,7 @@ public class MasterProduct extends BaseEntity {
 
     /**
      * How this master's stock is kept (FEATURE_2612_03 / D16 · D17). ALWAYS_STOCKED = option stock left empty and
-     * sent as 9999 unless sold out; ACTUAL = at least one component product keeps an actual stock; option stock is computed from the product stocks (FEATURE_2612_13 / D10 · D28 · D77).
+     * sent as 9999 unless sold out or stopped (FEATURE_2612_17 / D10); ACTUAL = at least one component product keeps an actual stock; option stock is computed from the product stocks (FEATURE_2612_13 / D10 · D28 · D77).
      * Existing masters start as ALWAYS_STOCKED (D23, changeset 137). VARCHAR, not boolean → no MySQL BIT trap.
      */
     @Enumerated(EnumType.STRING)
@@ -171,4 +171,13 @@ public class MasterProduct extends BaseEntity {
     @Column(name = "stock_state", nullable = false, length = 20, updatable = false)
     @Builder.Default
     private MasterStockState stockState = MasterStockState.IN_STOCK;
+
+    /**
+     * Sale status a person set (FEATURE_2612_17 / D8). Written only by MasterProductRepository.updateSaleStatus —
+     * updatable = false keeps a merged detached master from writing an old value back (R1).
+     */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "sale_status", nullable = false, length = 20, updatable = false)
+    @Builder.Default
+    private MasterSaleStatus saleStatus = MasterSaleStatus.SELLING;
 }

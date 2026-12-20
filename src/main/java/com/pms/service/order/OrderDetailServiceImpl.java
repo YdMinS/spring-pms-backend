@@ -51,7 +51,7 @@ import java.util.stream.Collectors;
  * <p>🔴 The master product · master option · components of a line come from {@link OrderLineExpander} — the same
  * expansion and Coupang fallback as stock out and the purchase list, never a name match (FEATURE_2611_15 / D9).
  * <p>{@code admin} = the caller holds {@code ROLE_ADMIN} (FEATURE_2611_15 / D20) — one judgement for both reads.
- * <p>Each line master carries its master's computed sold-out state ({@code masterStockState}) — the order detail asks the master sold-out after a sold-out cancel only when it is not {@code SOLD_OUT} (FEATURE_2612_12 / D5 · D27).
+ * <p>Each line master carries its master's computed sold-out state ({@code masterStockState}) — the order detail asks the master sold-out after a sold-out cancel only when it is neither {@code SOLD_OUT} nor {@code STOPPED} (FEATURE_2612_12 / D5 · D27 · FEATURE_2612_17 / D18).
  */
 @Service
 @RequiredArgsConstructor
