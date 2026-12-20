@@ -7,6 +7,7 @@ import com.pms.domain.PurchasePlace;
 import com.pms.dto.request.CreateProductRequest;
 import com.pms.dto.request.UpdateProductRequest;
 import com.pms.dto.response.ProductResponse;
+import com.pms.dto.response.ProductStockSumView;
 import com.pms.dto.response.ProductUsageResponse;
 import com.pms.dto.response.PurchasePlaceRef;
 import com.pms.exception.ProductInUseException;
@@ -14,6 +15,7 @@ import com.pms.fixture.ProductTestFixture;
 import com.pms.repository.ProductPurchasePlaceRepository;
 import com.pms.repository.ProductRepository;
 import com.pms.repository.PurchasePlaceRepository;
+import com.pms.repository.StockMovementRepository;
 import com.pms.service.price.PriceHistoryRecorder;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -58,6 +60,10 @@ public class ProductServiceTest {
 
     @Mock
     private ProductPurchasePlaceRepository productPurchasePlaceRepository;
+
+    // FEATURE_2612_14 — the product list reads the stock sums; unstubbed it returns an empty list = 0.
+    @Mock
+    private StockMovementRepository stockMovementRepository;
 
     @InjectMocks
     private ProductServiceImpl productService;
@@ -515,6 +521,62 @@ public class ProductServiceTest {
         assertThat(result.getContent()).extracting(ProductResponse::getChannelCount)
                 .containsExactly(3, 0);
         verify(productUsageService, times(1)).countChannelsByProduct(anyCollection());
+    }
+
+    // ==================== FEATURE_2612_14: totalOnHand ====================
+
+    @Test
+    @DisplayName("Should fill totalOnHand with one query per page, 0 when the ledger has no row")
+    public void testGetAllProducts_TotalOnHandBatchedOncePerPage() {
+        // Given
+        Product product1 = ProductTestFixture.createProduct(1L);
+        Product product2 = ProductTestFixture.createLaptopProduct(2L);
+        org.springframework.data.domain.Pageable pageable =
+                org.springframework.data.domain.PageRequest.of(0, 20);
+        when(productRepository.findByActiveTrue(any(org.springframework.data.domain.Pageable.class)))
+                .thenReturn(new org.springframework.data.domain.PageImpl<>(
+                        java.util.List.of(product1, product2), pageable, 2L));
+        when(stockMovementRepository.findStockSumsByProductIds(java.util.List.of(1L, 2L)))
+                .thenReturn(java.util.List.of(new ProductStockSumView(1L, -4L)));
+
+        // When
+        org.springframework.data.domain.Page<ProductResponse> result =
+                productService.getAllProducts(0, 20, null);
+
+        // Then
+        assertThat(result.getContent()).extracting(ProductResponse::getTotalOnHand)
+                .containsExactly(-4L, 0L);
+        verify(stockMovementRepository, times(1)).findStockSumsByProductIds(anyCollection());
+    }
+
+    @Test
+    @DisplayName("Should not query stock sums for an empty page")
+    public void testGetAllProducts_EmptyPage_SkipsStockSum() {
+        // Given
+        when(productRepository.searchByKeyword(eq("NonExistent"), isNull(),
+                any(org.springframework.data.domain.Pageable.class)))
+                .thenReturn(org.springframework.data.domain.Page.empty());
+
+        // When
+        productService.getAllProducts(0, 20, "NonExistent");
+
+        // Then
+        verify(stockMovementRepository, never()).findStockSumsByProductIds(anyCollection());
+    }
+
+    @Test
+    @DisplayName("Should leave totalOnHand null on a single product")
+    public void testGetProduct_TotalOnHandIsNull() {
+        // Given
+        when(productRepository.findById(1L))
+                .thenReturn(java.util.Optional.of(ProductTestFixture.createProduct(1L)));
+
+        // When
+        ProductResponse response = productService.getProduct(1L);
+
+        // Then
+        assertThat(response.getTotalOnHand()).isNull();
+        verify(stockMovementRepository, never()).findStockSumsByProductIds(anyCollection());
     }
 
     // ==================== Phase 2-2 Cycle 5: testGetAllProducts_DefaultPageSize ====================

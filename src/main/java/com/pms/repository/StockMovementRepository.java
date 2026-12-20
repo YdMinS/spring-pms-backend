@@ -5,6 +5,7 @@ import com.pms.domain.StockMovement;
 import com.pms.domain.StockMovementType;
 import com.pms.domain.StockReason;
 import com.pms.dto.response.ClaimProductSumView;
+import com.pms.dto.response.ProductStockSumView;
 import com.pms.dto.response.PurchaseCandidateView;
 import com.pms.dto.response.ReturnCandidateView;
 import com.pms.dto.response.StockBalanceView;
@@ -62,6 +63,21 @@ public interface StockMovementRepository extends JpaRepository<StockMovement, Lo
     List<StockBalanceView> findBalances(@Param("productId") Long productId,
                                         @Param("sellerId") Long sellerId,
                                         @Param("keyword") String keyword);
+
+    /**
+     * Ledger sum per product over all sellers, undecided-seller rows included (FEATURE_2612_14 D15).
+     *
+     * <p>A product with no movement is absent — the caller fills in 0. A negative sum is returned as is.
+     * Never call with an empty list.
+     */
+    @Query("""
+            select new com.pms.dto.response.ProductStockSumView(
+                m.product.id, coalesce(sum(m.quantity), 0L))
+            from StockMovement m
+            where m.product.id in :productIds
+            group by m.product.id
+            """)
+    List<ProductStockSumView> findStockSumsByProductIds(@Param("productIds") Collection<Long> productIds);
 
     /**
      * Ledger history for a (product, seller) / period. product + seller are fetched (open-in-view=false). With a seller,

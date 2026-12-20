@@ -16,6 +16,7 @@ import com.pms.domain.StockLocation;
 import com.pms.domain.StockMovement;
 import com.pms.domain.StockMovementType;
 import com.pms.domain.StockReason;
+import com.pms.dto.response.ProductStockSumView;
 import com.pms.dto.response.PurchaseCandidateView;
 import com.pms.dto.response.ReturnCandidateView;
 import com.pms.dto.response.StockBalanceView;
@@ -132,6 +133,29 @@ class StockMovementRepositoryTest {
 
         assertThat(stockMovementRepository.findBalances(null, null, "양말"))
                 .singleElement().extracting(StockBalanceView::productName).isEqualTo("양말A");
+    }
+
+    /** One sum per product over every seller; rows without a seller count too (FEATURE_2612_14 D15). */
+    @Test
+    void findStockSumsByProductIds_sumsAllSellersAndUndecided() {
+        Seller other = em.persist(Seller.builder()
+                .sellerName("셀러B").businessRegistration("222-22-22222").build());
+        Product socks = product("양말A");
+        movement(socks, seller, StockMovementType.STOCK_IN, 5);
+        movement(socks, other, StockMovementType.STOCK_IN, 3);
+        movement(socks, null, StockMovementType.STOCK_IN, 2);
+        movement(socks, seller, StockMovementType.DISPOSAL, -1);
+        Product gloves = product("장갑B");
+        movement(gloves, StockMovementType.DISPOSAL, -1);
+        Product hat = product("모자C");
+        movement(product("신발D"), StockMovementType.STOCK_IN, 7);
+        em.flush();
+        em.clear();
+
+        assertThat(stockMovementRepository.findStockSumsByProductIds(
+                List.of(socks.getId(), gloves.getId(), hat.getId())))
+                .extracting(ProductStockSumView::productId, ProductStockSumView::quantity)
+                .containsExactlyInAnyOrder(tuple(socks.getId(), 9L), tuple(gloves.getId(), -1L));
     }
 
     // ---------------------------------------------------- purchase candidates
