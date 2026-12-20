@@ -4,6 +4,7 @@ import com.pms.domain.GeneratedProductData;
 import com.pms.domain.ListingStatus;
 import com.pms.domain.MasterProduct;
 import com.pms.domain.MasterProductOption;
+import com.pms.domain.MasterSaleStatus;
 import com.pms.domain.Platform;
 import com.pms.domain.PlatformCategory;
 import com.pms.domain.ProductListing;
@@ -136,6 +137,19 @@ class ElevenstListingAdapterTest {
                 "<selTermUseYn>N</selTermUseYn>");
         assertThat(xml).doesNotContain("PrdFrDlvBasiAmt", "dlvCstInfoCd", "advrtStmt",
                 "selPrdClfCd", "aplBgnDy", "aplEndDy");
+    }
+
+    // FEATURE_2612_17 / D10: a stopped master sends 0, not the stored number.
+    @Test
+    void buildPayload_stoppedMaster_sendsZero() {
+        ProductListing stopped = cell.toBuilder()
+                .masterProduct(master.toBuilder().saleStatus(MasterSaleStatus.STOPPED).build()).build();
+        given(shippingResolver.resolve(stopped)).willReturn(shipping());
+        given(textValueResolver.notice(eq(stopped), anyString())).willReturn("안내 글");
+        given(textValueResolver.brand(stopped)).willReturn("브랜드");
+        options(option(11L, "단품", "9900.00", 5, null));
+
+        assertThat(adapter.buildPayload(stopped, gen)).contains("<prdSelQty>0</prdSelQty>");
     }
 
     @Test

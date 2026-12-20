@@ -59,7 +59,7 @@ public interface MasterProductService {
      */
     Page<MasterProductResponse> getMasterProducts(MasterProductQuery query);
 
-    /** FEATURE_2612_04 / D13: master count per sold-out state; a blank search counts every master. */
+    /** FEATURE_2612_04 / D13: master count per stock tab; a blank search counts every master. */
     MasterStockStateCountsResponse getStockStateCounts(String search);
 
     MasterProductResponse getMasterProduct(Long id);

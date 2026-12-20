@@ -267,7 +267,9 @@ public class MasterProductServiceImpl implements MasterProductService {
         long inStock = countStockState(keyword, MasterStockState.IN_STOCK);
         long partial = countStockState(keyword, MasterStockState.PARTIAL);
         long soldOut = countStockState(keyword, MasterStockState.SOLD_OUT);
-        return new MasterStockStateCountsResponse(inStock + partial + soldOut, inStock, partial, soldOut);
+        long stopped = countStockState(keyword, MasterStockState.STOPPED);
+        return new MasterStockStateCountsResponse(inStock + partial + soldOut + stopped, inStock, partial, soldOut,
+                stopped);
     }
 
     private long countStockState(String keyword, MasterStockState state) {
@@ -1358,7 +1360,7 @@ public class MasterProductServiceImpl implements MasterProductService {
         // FEATURE_2611_19 / D27: the market stock of every linked active channel option BEFORE the save — read now,
         // because the save below writes the new master stock into the managed `option`.
         Map<Long, Map<Long, Integer>> stocksBefore = MasterChannelStocks.marketStocks(
-                productListingRepository, productListingOptionRepository, masterId, option);
+                productListingRepository, productListingOptionRepository, masterId, option, master.getSaleStatus());
 
         // Override fields follow the items rule: a given id/map replaces, null keeps the existing override.
         // For the category-meta maps, null = keep existing; a value (empty map included) = replace (59).
@@ -1395,7 +1397,8 @@ public class MasterProductServiceImpl implements MasterProductService {
         // Reuse the judgement computed above — re-running the helper would double the lock queries per save.
         return new SavedOption(mapToOptionResponse(updated, vector, locked, clampedChannels),
                 MasterChannelStocks.changedStocks(stocksBefore, MasterChannelStocks.marketStocks(
-                        productListingRepository, productListingOptionRepository, masterId, updated)));
+                        productListingRepository, productListingOptionRepository, masterId, updated,
+                        master.getSaleStatus())));
     }
 
     /** {@link #saveOption}'s result: the response + the channel options to send, per listing (D27). */

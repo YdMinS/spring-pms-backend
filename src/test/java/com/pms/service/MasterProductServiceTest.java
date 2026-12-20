@@ -11,6 +11,7 @@ import com.pms.domain.MasterProduct;
 import com.pms.domain.MasterProductComponent;
 import com.pms.domain.MasterProductOption;
 import com.pms.domain.MasterProductOptionItem;
+import com.pms.domain.MasterSaleStatus;
 import com.pms.domain.MasterStockState;
 import com.pms.domain.OptionApprovalStatus;
 import com.pms.domain.Package;
@@ -542,6 +543,20 @@ class MasterProductServiceTest {
         assertThat(counts.inStock()).isZero();
         assertThat(counts.partial()).isEqualTo(4);
         assertThat(counts.soldOut()).isZero();
+    }
+
+    // FEATURE_2612_17 / D9: the stopped masters are a tab of their own and part of the total.
+    @Test
+    void getStockStateCounts_allIsTheSumOfFourTabs() {
+        given(masterProductRepository.countByStockState("IN_STOCK")).willReturn(2L);
+        given(masterProductRepository.countByStockState("PARTIAL")).willReturn(0L);
+        given(masterProductRepository.countByStockState("SOLD_OUT")).willReturn(1L);
+        given(masterProductRepository.countByStockState("STOPPED")).willReturn(3L);
+
+        MasterStockStateCountsResponse counts = service.getStockStateCounts(" ");
+
+        assertThat(counts.all()).isEqualTo(6);
+        assertThat(counts.stopped()).isEqualTo(3);
     }
 
     // FEATURE_2612_16 / D6: only a PARTIAL master carries its sold-out channels; the others an empty list, never null.
@@ -2624,6 +2639,19 @@ class MasterProductServiceTest {
 
         verify(channelStockPushService, never()).push(any());
         assertThat(response.getStockPushResults()).isEmpty();
+    }
+
+    // FEATURE_2612_17 / D10: a stopped master is 0 before and after the save, so nothing is sent.
+    @Test
+    void updateOption_stoppedMaster_sendsNothing() {
+        givenOptionWithStocks(50, null);
+        given(masterProductRepository.findScopedById(1L)).willReturn(Optional.of(MasterProduct.builder().id(1L)
+                .name("마스터A").active(true).saleStatus(MasterSaleStatus.STOPPED).build()));
+
+        MasterOptionResponse response = service.updateOption(1L, 10L, stockRequest(20));
+
+        assertThat(response.getStockQuantity()).isEqualTo(20);
+        verify(channelStockPushService, never()).push(any());
     }
 
     // (12) The value round-trips, and null clears it (back to inheriting → the 9999 fallback).

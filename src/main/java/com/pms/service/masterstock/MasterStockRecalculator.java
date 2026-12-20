@@ -4,6 +4,7 @@ import com.pms.domain.MasterProduct;
 import com.pms.domain.MasterProductComponent;
 import com.pms.domain.MasterProductOption;
 import com.pms.domain.MasterProductOptionItem;
+import com.pms.domain.MasterSaleStatus;
 import com.pms.domain.MasterStockMode;
 import com.pms.domain.MasterStockState;
 import com.pms.domain.Product;
@@ -160,10 +161,16 @@ public class MasterStockRecalculator {
         writeStockState(masterId);
     }
 
-    /** Market value of every active channel option of the master, by listing id → option id. */
+    /**
+     * Market value of every active channel option of the master, by listing id → option id. The sale status is queried,
+     * not read from the entity: this also runs outside a transaction and right after the column changed (FEATURE_2612_17).
+     */
     public Map<Long, Map<Long, Integer>> snapshot(Long masterId) {
+        MasterSaleStatus saleStatus = masterProductRepository
+                .findIdsBySaleStatus(List.of(masterId), MasterSaleStatus.STOPPED).isEmpty()
+                ? MasterSaleStatus.SELLING : MasterSaleStatus.STOPPED;
         return MasterChannelStocks.allMarketStocks(productListingRepository, productListingOptionRepository,
-                masterId, optionRepository.findByMasterProductId(masterId));
+                masterId, optionRepository.findByMasterProductId(masterId), saleStatus);
     }
 
     /**

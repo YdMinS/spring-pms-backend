@@ -10,6 +10,7 @@ import com.pms.domain.ProductListingOption;
 import com.pms.domain.SalePause;
 import com.pms.domain.Seller;
 import com.pms.dto.response.SoldOutChannelLine;
+import com.pms.repository.MasterProductRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 import org.springframework.boot.test.autoconfigure.orm.jpa.TestEntityManager;
@@ -31,10 +32,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 class MasterStockStateReaderTest {
 
     private final MasterStockStateReader reader;
+    private final MasterProductRepository masterProductRepository;
     private final TestEntityManager em;
 
-    MasterStockStateReaderTest(MasterStockStateReader reader, TestEntityManager em) {
+    MasterStockStateReaderTest(MasterStockStateReader reader, MasterProductRepository masterProductRepository,
+                               TestEntityManager em) {
         this.reader = reader;
+        this.masterProductRepository = masterProductRepository;
         this.em = em;
     }
 
@@ -52,6 +56,17 @@ class MasterStockStateReaderTest {
                 a.getId(), MasterStockState.IN_STOCK,
                 b.getId(), MasterStockState.PARTIAL,
                 c.getId(), MasterStockState.SOLD_OUT));
+    }
+
+    /** FEATURE_2612_17 / D8: a person's stop wins over the sold-out state. */
+    @Test
+    void states_stoppedWinsOverSoldOut() {
+        MasterProduct a = master("가");
+        options(listing(a, seller(), Platform.COUPANG, ListingStatus.SELLING), 0);
+        em.flush();
+        masterProductRepository.updateSaleStatus(a.getId(), "STOPPED");
+
+        assertThat(reader.states(List.of(a.getId()))).isEqualTo(Map.of(a.getId(), MasterStockState.STOPPED));
     }
 
     @Test

@@ -15,7 +15,7 @@ import java.util.Map;
  * <p>Per listing: a platform without a stock push gives no line at all (D7 「그 밖의 플랫폼」); a switched-off option is
  * {@code SKIPPED} (D25); an option the market cannot take yet (no market number — {@link ListingChannel#stockPushTargets})
  * is {@code SKIPPED}; the account is looked up once, and only when something is sent (D21). The value sent =
- * {@link ListingStockPolicy#resolve} on the saved option.</p>
+ * {@link ListingStockPolicy#resolve} on the saved option and the master's sale status.</p>
  */
 public interface ChannelStockPushService {
 

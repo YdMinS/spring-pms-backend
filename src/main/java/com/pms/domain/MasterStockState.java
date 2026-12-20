@@ -16,11 +16,15 @@ import java.util.Collection;
  *   <tr><td>{@code [0, 3]}</td><td>{@link #PARTIAL}</td></tr>
  *   <tr><td>{@code [0, 0]}</td><td>{@link #SOLD_OUT}</td></tr>
  * </table>
+ *
+ * <p>{@link #STOPPED} = a person stopped the sale ({@link MasterSaleStatus}, FEATURE_2612_17 / D8). It is a read-time
+ * value only: {@link #of} never returns it and it is never written to stock_state.</p>
  */
 public enum MasterStockState {
     IN_STOCK,
     PARTIAL,
-    SOLD_OUT;
+    SOLD_OUT,
+    STOPPED;
 
     /**
      * Computes the state from the master's option stocks. A {@code null} stock is not 0.
