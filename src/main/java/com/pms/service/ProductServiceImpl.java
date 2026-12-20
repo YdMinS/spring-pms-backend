@@ -126,6 +126,7 @@ public class ProductServiceImpl implements ProductService {
 
         // 단건도 같은 값을 채운다 — 같은 DTO 를 쓰는 상세가 목록과 다른 말을 하면(null) 화면이 「-」 로
         // 표시하게 되어 "연결이 없다"와 구분이 안 된다. 물품 1개라 두 쿼리로 끝난다.
+        // Exception: totalOnHand stays null here — only the product list fills it (FEATURE_2612_14 D15).
         return mapToResponse(product, channelCountOf(product.getId()), purchasePlacesOf(product.getId()), null);
     }
 
