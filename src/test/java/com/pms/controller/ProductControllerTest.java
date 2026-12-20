@@ -3,10 +3,17 @@ package com.pms.controller;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pms.common.BaseIntegrationTest;
 import com.pms.domain.Product;
+import com.pms.domain.Seller;
+import com.pms.domain.StockLocation;
+import com.pms.domain.StockMovement;
+import com.pms.domain.StockMovementType;
+import com.pms.domain.StockReason;
 import com.pms.dto.request.CreateProductRequest;
 import com.pms.dto.request.UpdateProductRequest;
 import com.pms.fixture.ProductTestFixture;
 import com.pms.repository.ProductRepository;
+import com.pms.repository.SellerRepository;
+import com.pms.repository.StockMovementRepository;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -19,6 +26,7 @@ import org.springframework.http.HttpMethod;
 import org.springframework.mock.web.MockMultipartFile;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -49,6 +57,12 @@ public class ProductControllerTest extends BaseIntegrationTest {
     private com.pms.repository.PriceChangeLogRepository priceChangeLogRepository;
 
     @Autowired
+    private StockMovementRepository stockMovementRepository;
+
+    @Autowired
+    private SellerRepository sellerRepository;
+
+    @Autowired
     private ObjectMapper objectMapper;
 
     @BeforeEach
@@ -62,6 +76,7 @@ public class ProductControllerTest extends BaseIntegrationTest {
         // Cleanup after each test. Price history rows FK-reference the product a PATCH repriced
         // (2609_28) — delete the child rows first.
         priceChangeLogRepository.deleteAll();
+        stockMovementRepository.deleteAll();
         productRepository.deleteAll();
     }
 
@@ -422,6 +437,46 @@ public class ProductControllerTest extends BaseIntegrationTest {
                 .andExpect(jsonPath("$.data.totalElements").value(1))
                 .andExpect(jsonPath("$.data.content.length()").value(1))
                 .andExpect(jsonPath("$.data.content[0].active").value(true));
+    }
+
+    // ==================== FEATURE_2612_14: totalOnHand ====================
+
+    @Test
+    @DisplayName("Should show the stock sum over all sellers to a USER, 0 without ledger rows")
+    public void testGetAllProducts_UserToken_TotalOnHand() throws Exception {
+        // Given
+        Product samsung = productRepository.save(ProductTestFixture.createProduct(null));
+        productRepository.save(ProductTestFixture.createLaptopProduct(null)); // Dell
+        Seller seller = sellerRepository.save(Seller.builder()
+                .sellerName("셀러A").businessRegistration("111-11-11111").build());
+        saveMovement(samsung, seller, StockMovementType.STOCK_IN, StockReason.FREE, 5);
+        saveMovement(samsung, null, StockMovementType.STOCK_IN, StockReason.FREE, 2);
+        saveMovement(samsung, seller, StockMovementType.DISPOSAL, StockReason.DAMAGED, -3);
+
+        // When & Then
+        mockMvc.perform(get("/api/products?search=Samsung")
+                .header("Authorization", "Bearer " + userToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content[0].totalOnHand").value(4));
+        mockMvc.perform(get("/api/products?search=Dell")
+                .header("Authorization", "Bearer " + userToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content[0].totalOnHand").value(0));
+    }
+
+    @Test
+    @DisplayName("Should return 401 for the product list without authentication")
+    public void testGetAllProducts_NoToken_401Unauthorized() throws Exception {
+        mockMvc.perform(get("/api/products"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    private void saveMovement(Product product, Seller seller, StockMovementType type, StockReason reason,
+                              int quantity) {
+        stockMovementRepository.save(StockMovement.builder()
+                .product(product).seller(seller).movementType(type).reason(reason).quantity(quantity)
+                .location(StockLocation.OWN).movedOn(LocalDate.of(2026, 12, 20))
+                .createdBy(ADMIN_EMAIL).build());
     }
 
     // ==================== Phase 2-3 Integration (PATCH): testUpdateProduct_Success_Admin_200OK ====================

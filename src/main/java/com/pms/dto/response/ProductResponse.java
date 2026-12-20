@@ -81,6 +81,15 @@ public class ProductResponse {
     @Schema(description = "Number of channel listings linked to this product", example = "3")
     private Integer channelCount;
 
+    /**
+     * Stock ledger sum over all sellers, undecided-seller rows included (FEATURE_2612_14 D15).
+     *
+     * <p>⚠️ nullable: only the product list fills it; every other response leaves it null and screens show
+     * 「-」 for null. This is not the sellable quantity.</p>
+     */
+    @Schema(description = "Sum of the stock ledger over all sellers (list only)", example = "12")
+    private Long totalOnHand;
+
     @Schema(description = "Created timestamp", example = "2024-01-01T00:00:00")
     private LocalDateTime createdDate;
 

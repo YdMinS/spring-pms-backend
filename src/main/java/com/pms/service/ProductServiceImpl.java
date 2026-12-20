@@ -7,6 +7,7 @@ import com.pms.domain.PurchasePlace;
 import com.pms.dto.request.CreateProductRequest;
 import com.pms.dto.request.UpdateProductRequest;
 import com.pms.dto.response.ProductResponse;
+import com.pms.dto.response.ProductStockSumView;
 import com.pms.dto.response.ProductUsageResponse;
 import com.pms.dto.response.PurchasePlaceRef;
 import com.pms.exception.BusinessException;
@@ -15,6 +16,7 @@ import com.pms.exception.ResourceNotFoundException;
 import com.pms.repository.ProductPurchasePlaceRepository;
 import com.pms.repository.ProductRepository;
 import com.pms.repository.PurchasePlaceRepository;
+import com.pms.repository.StockMovementRepository;
 import com.pms.service.price.PriceHistoryRecorder;
 import com.pms.service.stock.BasePriceFillService;
 import lombok.RequiredArgsConstructor;
@@ -47,7 +49,7 @@ import java.util.stream.Collectors;
  * - create(CreateProductRequest request): Creates new product
  * - validatePrice(BigDecimal price): Validates price > 0
  * - validateNetContentUnit(String, String): Validates netContentUnit in [KG, G, L, ML]
- * - mapToResponse(Product product, Integer channelCount, List<PurchasePlaceRef> purchasePlaces): Maps Product entity to ProductResponse
+ * - mapToResponse(Product product, Integer channelCount, List<PurchasePlaceRef> purchasePlaces, Long totalOnHand): Maps Product entity to ProductResponse
  *
  * Other CRUD methods (getProduct, getAllProducts, updateProduct, deleteProduct)
  * will be added in subsequent phases (2-2, 2-3, 2-4, 2-5) following TDD pattern
@@ -63,6 +65,7 @@ public class ProductServiceImpl implements ProductService {
     private final ProductUsageService productUsageService;
     private final PurchasePlaceRepository purchasePlaceRepository;
     private final ProductPurchasePlaceRepository productPurchasePlaceRepository;
+    private final StockMovementRepository stockMovementRepository;
     private static final String[] VALID_NET_CONTENT_UNITS = {"KG", "G", "L", "ML"};
     /**
      * Fixed piece-count units (FEATURE_2609_76 / D12), in display order. 🔴 The web ({@code COUNT_UNITS} in
@@ -109,7 +112,7 @@ public class ProductServiceImpl implements ProductService {
             productPurchasePlaceRepository.saveAll(linksOf(saved, places));
         }
         // 갓 만든 물품은 아직 어떤 마스터에도 안 붙었다 — 조회 없이 0.
-        return mapToResponse(saved, 0, toRefs(places));
+        return mapToResponse(saved, 0, toRefs(places), null);
     }
 
     @Override
@@ -123,7 +126,7 @@ public class ProductServiceImpl implements ProductService {
 
         // 단건도 같은 값을 채운다 — 같은 DTO 를 쓰는 상세가 목록과 다른 말을 하면(null) 화면이 「-」 로
         // 표시하게 되어 "연결이 없다"와 구분이 안 된다. 물품 1개라 두 쿼리로 끝난다.
-        return mapToResponse(product, channelCountOf(product.getId()), purchasePlacesOf(product.getId()));
+        return mapToResponse(product, channelCountOf(product.getId()), purchasePlacesOf(product.getId()), null);
     }
 
     /** 단건 경로의 채널 수 — 목록과 같은 배치 헬퍼를 id 하나로 쓴다(정의가 갈라지지 않게). */
@@ -156,11 +159,14 @@ public class ProductServiceImpl implements ProductService {
         Map<Long, Integer> channelCounts = productUsageService.countChannelsByProduct(pageIds);
         // 🔴 구매처도 같은 이유로 페이지 단위 한 번이다(FEATURE_2609_76).
         Map<Long, List<PurchasePlaceRef>> placesByProduct = purchasePlacesByProduct(pageIds);
+        // Stock sums follow the same rule: one query per page (FEATURE_2612_14 D15).
+        Map<Long, Long> stockSums = stockSumsByProduct(pageIds);
 
         // Convert to response
         return productPage.map(product ->
                 mapToResponse(product, channelCounts.getOrDefault(product.getId(), 0),
-                        placesByProduct.getOrDefault(product.getId(), List.of())));
+                        placesByProduct.getOrDefault(product.getId(), List.of()),
+                        stockSums.getOrDefault(product.getId(), 0L)));
     }
 
     /**
@@ -253,7 +259,7 @@ public class ProductServiceImpl implements ProductService {
         if (oldPrice == null && saved.getPrice() != null) {
             basePriceFillService.fillEmptyPrices(saved.getId());   // FEATURE_2611_17 D22: the price appeared
         }
-        return mapToResponse(saved, channelCountOf(saved.getId()), purchasePlacesOf(saved.getId()));
+        return mapToResponse(saved, channelCountOf(saved.getId()), purchasePlacesOf(saved.getId()), null);
     }
 
     /**
@@ -467,6 +473,15 @@ public class ProductServiceImpl implements ProductService {
         return result;
     }
 
+    /** product id → its ledger sum over all sellers, in ONE query for the whole page; no movement = absent. */
+    private Map<Long, Long> stockSumsByProduct(List<Long> productIds) {
+        if (productIds.isEmpty()) {
+            return Map.of();
+        }
+        return stockMovementRepository.findStockSumsByProductIds(productIds).stream()
+                .collect(Collectors.toMap(ProductStockSumView::productId, ProductStockSumView::quantity));
+    }
+
     /**
      * Map Product entity to ProductResponse DTO
      *
@@ -474,12 +489,14 @@ public class ProductServiceImpl implements ProductService {
      * @param channelCount 연결된 판매채널 수 (2026-09-23). {@code null} 이면 응답에서도 null —
      *                     화면은 그것을 「-」(모름) 로 읽고 0(연결 없음) 과 구분한다
      * @param purchasePlaces 구매처(목록 순서, 현재 이름) — FEATURE_2609_76
+     * @param totalOnHand stock ledger sum over all sellers; {@code null} outside the product list (FEATURE_2612_14)
      * @return ProductResponse DTO
      */
     private ProductResponse mapToResponse(Product product, Integer channelCount,
-                                          List<PurchasePlaceRef> purchasePlaces) {
+                                          List<PurchasePlaceRef> purchasePlaces, Long totalOnHand) {
         return ProductResponse.builder()
                 .channelCount(channelCount)
+                .totalOnHand(totalOnHand)
                 .id(product.getId())
                 .barcodeId(product.getBarcodeId())
                 .brand(product.getBrand())
