@@ -1,5 +1,6 @@
 package com.pms.dto.request;
 
+import com.pms.domain.MasterStockState;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotEmpty;
 import lombok.AllArgsConstructor;
@@ -27,8 +28,17 @@ public class ActualStockOffRequest {
     @Schema(description = "true = the CHANNEL pauses of releaseMasterId are cleared too (D67)", nullable = true)
     private Boolean reviveChannelPauses;
 
+    @Schema(description = "State the screen saw on releaseMasterId: SOLD_OUT or STOPPED; absent = SOLD_OUT "
+            + "(FEATURE_2612_17 / D16)", nullable = true)
+    private MasterStockState releaseMasterState;
+
     /** D67: null counts as false. */
     public boolean revive() {
         return Boolean.TRUE.equals(reviveChannelPauses);
+    }
+
+    /** FEATURE_2612_17 / D16: null counts as SOLD_OUT (an older screen does not send it). */
+    public MasterStockState expectedReleaseState() {
+        return releaseMasterState == null ? MasterStockState.SOLD_OUT : releaseMasterState;
     }
 }

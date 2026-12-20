@@ -9,12 +9,12 @@ import lombok.NoArgsConstructor;
 
 import java.util.List;
 
-/** Masters to sell out or release (FEATURE_2612_03 / E1 · E2). A repeated id counts once. */
+/** Masters to sell out or stop selling (FEATURE_2612_03 / E1 · FEATURE_2612_17 / D3). A repeated id counts once. */
 @Getter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-@Schema(description = "Master ids to sell out or release")
+@Schema(description = "Master ids to sell out or stop selling")
 public class MasterSoldOutRequest {
 
     @NotEmpty(message = "처리할 마스터를 고르세요")

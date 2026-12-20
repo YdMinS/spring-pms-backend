@@ -2,6 +2,7 @@ package com.pms.service.masterstock;
 
 import com.pms.domain.MasterProduct;
 import com.pms.domain.MasterProductComponent;
+import com.pms.domain.MasterSaleStatus;
 import com.pms.domain.MasterStockMode;
 import com.pms.domain.MasterStockState;
 import com.pms.domain.Product;
@@ -23,6 +24,7 @@ import com.pms.dto.response.MasterStockResult;
 import com.pms.dto.response.ProductActualStockResponse;
 import com.pms.dto.response.SellerBalanceLine;
 import com.pms.dto.response.StockBalanceView;
+import com.pms.exception.MasterSaleStatusChangedException;
 import com.pms.exception.MasterStockStateChangedException;
 import com.pms.exception.ResourceNotFoundException;
 import com.pms.repository.MasterProductComponentRepository;
@@ -74,6 +76,7 @@ public class ProductActualStockServiceImpl implements ProductActualStockService 
     static final String SAME_METHOD = "이미 그 방식입니다";
     static final String NOTICE_PUSH_AFTER_SAVE = "저장했습니다 — 마켓 재고는 이어서 보냅니다(결과는 판매채널 재고 창에서 확인)";
     static final String COUNT_NOT_IN_REQUEST = "켜는 물품의 실사 숫자만 넣을 수 있습니다";
+    static final String RELEASE_STATE_INVALID = "releaseMasterState 는 SOLD_OUT · STOPPED 만 받습니다";
 
     private final ProductRepository productRepository;
     private final MasterProductRepository masterProductRepository;
@@ -182,6 +185,10 @@ public class ProductActualStockServiceImpl implements ProductActualStockService 
     @Override
     @Transactional(propagation = Propagation.SUPPORTS)
     public MasterStockBatchResponse turnOff(ActualStockOffRequest request) {
+        MasterStockState expected = request.expectedReleaseState();
+        if (expected != MasterStockState.SOLD_OUT && expected != MasterStockState.STOPPED) {
+            throw new IllegalArgumentException(RELEASE_STATE_INVALID);
+        }
         List<Product> products = requireProducts(request.getProductIds());
         requireActual(products);
         List<Long> productIds = products.stream().map(Product::getId).toList();
@@ -195,9 +202,16 @@ public class ProductActualStockServiceImpl implements ProductActualStockService 
             masters.forEach(master -> masterStockRecalculator.lockComponents(master.getId()));
             if (releaseMasterId != null) {
                 // FEATURE_2612_16 / D18: the computed state, read after the lock and before the first write.
-                if (masterStockStateReader.states(List.of(releaseMasterId)).get(releaseMasterId)
-                        != MasterStockState.SOLD_OUT) {
+                if (masterStockStateReader.states(List.of(releaseMasterId)).get(releaseMasterId) != expected) {
+                    if (expected == MasterStockState.STOPPED) {
+                        throw new MasterSaleStatusChangedException();
+                    }
                     throw new MasterStockStateChangedException();
+                }
+                // FEATURE_2612_17 / D19: only the released master is resumed; the other stopped masters stay stopped.
+                if (expected == MasterStockState.STOPPED
+                        && masters.stream().anyMatch(master -> master.getId().equals(releaseMasterId))) {
+                    masterProductRepository.updateSaleStatus(releaseMasterId, MasterSaleStatus.SELLING.name());
                 }
             }
             for (Product product : products) {
