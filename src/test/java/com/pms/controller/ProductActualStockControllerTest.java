@@ -1,6 +1,8 @@
 package com.pms.controller;
 
 import com.pms.common.BaseIntegrationTest;
+import com.pms.domain.MasterStockState;
+import com.pms.dto.request.ActualStockOffRequest;
 import com.pms.dto.response.ActualStockOffPreviewResponse;
 import com.pms.dto.response.ActualStockOnPreviewResponse;
 import com.pms.dto.response.MasterStockBatchResponse;
@@ -9,14 +11,17 @@ import com.pms.dto.response.ProductActualStockResponse;
 import com.pms.service.masterstock.MasterStockService;
 import com.pms.service.masterstock.ProductActualStockService;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.http.MediaType;
 
 import java.util.List;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -198,5 +203,19 @@ public class ProductActualStockControllerTest extends BaseIntegrationTest {
                 .header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("SUCCESS"));
+    }
+
+    @Test
+    public void testTurnOffPassesReleaseMasterState() throws Exception {
+        given(productActualStockService.turnOff(any())).willReturn(BATCH);
+
+        mockMvc.perform(post("/api/admin/actual-stock/off").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"productIds\":[10],\"releaseMasterId\":7,\"releaseMasterState\":\"STOPPED\"}")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk());
+
+        ArgumentCaptor<ActualStockOffRequest> captor = ArgumentCaptor.forClass(ActualStockOffRequest.class);
+        verify(productActualStockService).turnOff(captor.capture());
+        assertThat(captor.getValue().getReleaseMasterState()).isEqualTo(MasterStockState.STOPPED);
     }
 }

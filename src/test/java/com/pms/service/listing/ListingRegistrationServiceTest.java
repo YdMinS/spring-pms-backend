@@ -5,6 +5,8 @@ import com.pms.domain.GrandTotalSend;
 import com.pms.domain.ListingStatus;
 import com.pms.domain.ListingUpdateItem;
 import com.pms.domain.MarketplaceAccount;
+import com.pms.domain.MasterProduct;
+import com.pms.domain.MasterSaleStatus;
 import com.pms.domain.OptionApprovalStatus;
 import com.pms.domain.Platform;
 import com.pms.domain.PlatformCategory;
@@ -133,6 +135,20 @@ class ListingRegistrationServiceTest {
                 .willReturn(Optional.of(cell(ListingStatus.SELLING, "SP-1")));
 
         assertThatThrownBy(() -> service.register(CELL_ID)).isInstanceOf(IllegalArgumentException.class);
+        verify(adapter, never()).registerAndReport(any(), any(), any());
+    }
+
+    // FEATURE_2612_17 / D13: a stopped master's listing is refused before anything else is read.
+    @Test
+    void register_stoppedMaster_isRejectedBeforeTheAdapter() {
+        ProductListing stopped = cell(ListingStatus.DRAFT, null).toBuilder()
+                .masterProduct(MasterProduct.builder().id(1L).name("생수").saleStatus(MasterSaleStatus.STOPPED).build())
+                .build();
+        given(productListingRepository.findScopedById(CELL_ID)).willReturn(Optional.of(stopped));
+
+        assertThatThrownBy(() -> service.register(CELL_ID))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("판매 중지된 상품입니다. [판매 재개] 를 먼저 누르세요.");
         verify(adapter, never()).registerAndReport(any(), any(), any());
     }
 

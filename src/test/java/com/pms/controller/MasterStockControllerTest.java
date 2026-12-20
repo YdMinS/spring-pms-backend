@@ -5,6 +5,7 @@ import com.pms.dto.response.MasterStockBatchResponse;
 import com.pms.dto.response.MasterStockResult;
 import com.pms.dto.response.ReleasePreviewResponse;
 import com.pms.dto.response.SoldOutPreviewResponse;
+import com.pms.exception.MasterSaleStatusChangedException;
 import com.pms.exception.MasterStockStateChangedException;
 import com.pms.service.masterstock.MasterStockService;
 import org.junit.jupiter.api.Test;
@@ -189,5 +190,68 @@ public class MasterStockControllerTest extends BaseIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON).content("{\"masterIds\":[]}")
                 .header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    public void testStopSaleRequiresAuth() throws Exception {
+        mockMvc.perform(post("/api/admin/master-products/sale-stop").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"masterIds\":[1]}"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    public void testStopSaleForbiddenForUser() throws Exception {
+        mockMvc.perform(post("/api/admin/master-products/sale-stop").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"masterIds\":[1]}")
+                        .header("Authorization", "Bearer " + userToken))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    public void testStopSaleReturnsOkForAdmin() throws Exception {
+        given(masterStockService.stopSale(any())).willReturn(new MasterStockBatchResponse(List.of(RESULT)));
+
+        mockMvc.perform(post("/api/admin/master-products/sale-stop").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"masterIds\":[1]}")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("SUCCESS"));
+    }
+
+    @Test
+    public void testResumeSaleRequiresAuth() throws Exception {
+        mockMvc.perform(post("/api/admin/master-products/sale-resume").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"masterIds\":[1],\"reviveChannelPauses\":true}"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    public void testResumeSaleForbiddenForUser() throws Exception {
+        mockMvc.perform(post("/api/admin/master-products/sale-resume").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"masterIds\":[1],\"reviveChannelPauses\":true}")
+                        .header("Authorization", "Bearer " + userToken))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    public void testResumeSaleReturnsOkForAdmin() throws Exception {
+        given(masterStockService.resumeSale(List.of(1L), true)).willReturn(new MasterStockBatchResponse(List.of(RESULT)));
+
+        mockMvc.perform(post("/api/admin/master-products/sale-resume").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"masterIds\":[1],\"reviveChannelPauses\":true}")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("SUCCESS"));
+    }
+
+    @Test
+    public void testStopSaleReturnsConflictWhenStatusChanged() throws Exception {
+        given(masterStockService.stopSale(any())).willThrow(new MasterSaleStatusChangedException());
+
+        mockMvc.perform(post("/api/admin/master-products/sale-stop").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"masterIds\":[1]}")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.message").value("그 사이 판매 상태가 바뀐 마스터가 있어 아무것도 바꾸지 않았습니다. 새로 불러온 뒤 다시 골라 주세요."));
     }
 }

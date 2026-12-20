@@ -9,12 +9,12 @@ import lombok.NoArgsConstructor;
 
 import java.util.List;
 
-/** Masters to release (FEATURE_2612_13 / E2 · D67). A repeated id counts once. */
+/** Masters to release or resume (FEATURE_2612_13 / E2 · D67 · FEATURE_2612_17 / D5). A repeated id counts once. */
 @Getter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-@Schema(description = "Master ids to release, and whether the channel pauses are revived too")
+@Schema(description = "Master ids to release or resume, and whether the channel pauses are revived too")
 public class MasterReleaseRequest {
 
     @NotEmpty(message = "처리할 마스터를 고르세요")

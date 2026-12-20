@@ -4,6 +4,7 @@ import com.pms.domain.GeneratedProductData;
 import com.pms.domain.GrandTotalSend;
 import com.pms.domain.ListingStatus;
 import com.pms.domain.MarketplaceAccount;
+import com.pms.domain.MasterSaleStatus;
 import com.pms.domain.OptionApprovalStatus;
 import com.pms.domain.Platform;
 import com.pms.domain.ProductListing;
@@ -15,6 +16,7 @@ import com.pms.dto.response.ListingSyncResponse;
 import com.pms.dto.response.ListingUpdatePreviewResponse;
 import com.pms.dto.response.MarketOptionResponse;
 import com.pms.exception.BusinessException;
+import com.pms.exception.MasterSaleStoppedException;
 import com.pms.exception.ResourceNotFoundException;
 import com.pms.repository.GeneratedProductDataRepository;
 import com.pms.repository.MarketplaceAccountRepository;
@@ -79,6 +81,10 @@ public class ListingRegistrationServiceImpl implements ListingRegistrationServic
                 .orElseThrow(() -> new ResourceNotFoundException("ProductListing", listingId));
         if (cell.getStatus() != ListingStatus.DRAFT) {
             throw new IllegalArgumentException("이미 등록됨");          // idempotency guard (400)
+        }
+        // FEATURE_2612_17 / D13: a stopped master's listing is not put on a market (400); no master = not stopped.
+        if (ListingStockPolicy.saleStatusOf(cell) == MasterSaleStatus.STOPPED) {
+            throw new IllegalArgumentException(MasterSaleStoppedException.MESSAGE);
         }
         GeneratedProductData gen = generatedProductDataRepository.findByProductListingId(listingId)
                 .orElseThrow(() -> new IllegalArgumentException("자동생성 먼저"));  // 03 regenerate first (400)

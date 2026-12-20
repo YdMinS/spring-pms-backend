@@ -29,7 +29,10 @@ public interface ProductActualStockService {
     /** E10: the masters using the products, and which of them become ALWAYS_STOCKED (D31). */
     ActualStockOffPreviewResponse offPreview(List<Long> productIds);
 
-    /** E11: switches the products off (D31 · D51 ② · D69 ① · R10). */
+    /**
+     * E11: switches the products off (D31 · D51 ② · D69 ① · R10). A stopped releaseMasterId is resumed in the same save;
+     * the other stopped masters stay stopped (FEATURE_2612_17 / D19).
+     */
     MasterStockBatchResponse turnOff(ActualStockOffRequest request);
 
     /** E12: the actual-stock section of the product detail (D32). */

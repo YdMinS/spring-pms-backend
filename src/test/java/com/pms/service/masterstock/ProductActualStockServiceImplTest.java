@@ -17,6 +17,7 @@ import com.pms.dto.response.ActualStockMasterLine;
 import com.pms.dto.response.ActualStockOffPreviewResponse;
 import com.pms.dto.response.MasterStockBatchResponse;
 import com.pms.dto.response.StockBalanceView;
+import com.pms.exception.MasterSaleStatusChangedException;
 import com.pms.exception.MasterStockStateChangedException;
 import com.pms.repository.MasterProductComponentRepository;
 import com.pms.repository.MasterProductRepository;
@@ -48,6 +49,7 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
@@ -230,7 +232,7 @@ class ProductActualStockServiceImplTest {
         givenMastersUsing10(master(7L, MasterStockMode.ACTUAL));
         given(masterStockRecalculator.refreshStockMode(7L)).willReturn(MasterStockMode.ACTUAL);
 
-        service.turnOff(new ActualStockOffRequest(List.of(10L), null, null));
+        service.turnOff(new ActualStockOffRequest(List.of(10L), null, null, null));
 
         verify(masterStockRecalculator).writeOptionStocks(7L);
         verify(salePauseWriter, never()).pausesToZeros(any());
@@ -244,7 +246,7 @@ class ProductActualStockServiceImplTest {
         givenMastersUsing10(master(7L, MasterStockMode.ACTUAL));
         given(masterStockRecalculator.refreshStockMode(7L)).willReturn(MasterStockMode.ALWAYS_STOCKED);
 
-        service.turnOff(new ActualStockOffRequest(List.of(10L), null, null));
+        service.turnOff(new ActualStockOffRequest(List.of(10L), null, null, null));
 
         InOrder order = inOrder(masterStockRecalculator, salePauseWriter);
         order.verify(masterStockRecalculator).clearOptionStocks(7L);
@@ -258,7 +260,7 @@ class ProductActualStockServiceImplTest {
         given(masterStockStateReader.states(List.of(7L))).willReturn(Map.of(7L, MasterStockState.SOLD_OUT));
         given(masterStockRecalculator.refreshStockMode(7L)).willReturn(MasterStockMode.ALWAYS_STOCKED);
 
-        service.turnOff(new ActualStockOffRequest(List.of(10L), 7L, false));
+        service.turnOff(new ActualStockOffRequest(List.of(10L), 7L, false, null));
 
         InOrder order = inOrder(masterStockRecalculator, salePauseWriter);
         order.verify(masterStockRecalculator).clearOptionStocks(7L);
@@ -274,7 +276,7 @@ class ProductActualStockServiceImplTest {
         given(masterStockStateReader.states(List.of(7L))).willReturn(Map.of(7L, MasterStockState.SOLD_OUT));
         given(masterStockRecalculator.refreshStockMode(7L)).willReturn(MasterStockMode.ALWAYS_STOCKED);
 
-        service.turnOff(new ActualStockOffRequest(List.of(10L), 7L, true));
+        service.turnOff(new ActualStockOffRequest(List.of(10L), 7L, true, null));
 
         verify(salePauseWriter).clearMaster(7L, EnumSet.allOf(SalePause.class));
         verify(salePauseWriter, never()).pausesToZeros(any());
@@ -287,7 +289,7 @@ class ProductActualStockServiceImplTest {
         givenMastersUsing10(master(7L, MasterStockMode.ACTUAL));
         given(masterStockStateReader.states(List.of(7L))).willReturn(Map.of(7L, MasterStockState.IN_STOCK));
 
-        assertThatThrownBy(() -> service.turnOff(new ActualStockOffRequest(List.of(10L), 7L, false)))
+        assertThatThrownBy(() -> service.turnOff(new ActualStockOffRequest(List.of(10L), 7L, false, null)))
                 .isInstanceOf(MasterStockStateChangedException.class);
         verify(productRepository, never()).save(any());
     }
@@ -300,10 +302,60 @@ class ProductActualStockServiceImplTest {
         given(masterStockStateReader.states(List.of(7L))).willReturn(Map.of(7L, MasterStockState.SOLD_OUT));
         given(masterStockRecalculator.refreshStockMode(7L)).willReturn(MasterStockMode.ALWAYS_STOCKED);
 
-        service.turnOff(new ActualStockOffRequest(List.of(10L), 7L, true));
+        service.turnOff(new ActualStockOffRequest(List.of(10L), 7L, true, null));
 
         verify(salePauseWriter).clearMaster(7L, EnumSet.allOf(SalePause.class));
         verify(masterProductRepository, never()).findStockStatesByIdIn(any());
+    }
+
+    /** FEATURE_2612_17 / D19: master 7 is resumed; master 8 shares the product and keeps its sale status. */
+    @Test
+    void testTurnOffResumesStoppedReleaseMaster() {
+        givenProduct(product(10L, true, false));
+        givenMastersUsing10(master(7L, MasterStockMode.ACTUAL), master(8L, MasterStockMode.ACTUAL));
+        given(masterStockStateReader.states(List.of(7L))).willReturn(Map.of(7L, MasterStockState.STOPPED));
+        given(masterStockRecalculator.refreshStockMode(any())).willReturn(MasterStockMode.ALWAYS_STOCKED);
+
+        service.turnOff(new ActualStockOffRequest(List.of(10L), 7L, true, MasterStockState.STOPPED));
+
+        verify(masterProductRepository, times(1)).updateSaleStatus(7L, "SELLING");
+        verify(masterProductRepository, never()).updateSaleStatus(eq(8L), any());
+        verify(salePauseWriter).clearMaster(7L, EnumSet.allOf(SalePause.class));
+        verify(salePauseWriter).pausesToZeros(8L);
+    }
+
+    @Test
+    void testTurnOffStoppedExpectedButSellingIsConflict() {
+        givenProduct(product(10L, true, false));
+        givenMastersUsing10(master(7L, MasterStockMode.ACTUAL));
+        given(masterStockStateReader.states(List.of(7L))).willReturn(Map.of(7L, MasterStockState.SOLD_OUT));
+
+        assertThatThrownBy(() -> service.turnOff(
+                new ActualStockOffRequest(List.of(10L), 7L, false, MasterStockState.STOPPED)))
+                .isInstanceOf(MasterSaleStatusChangedException.class);
+        verify(productRepository, never()).save(any());
+        verify(masterProductRepository, never()).updateSaleStatus(any(), any());
+    }
+
+    @Test
+    void testTurnOffWithoutStateTreatsStoppedAsConflict() {
+        givenProduct(product(10L, true, false));
+        givenMastersUsing10(master(7L, MasterStockMode.ACTUAL));
+        given(masterStockStateReader.states(List.of(7L))).willReturn(Map.of(7L, MasterStockState.STOPPED));
+
+        assertThatThrownBy(() -> service.turnOff(new ActualStockOffRequest(List.of(10L), 7L, false, null)))
+                .isInstanceOf(MasterStockStateChangedException.class);
+        verify(masterProductRepository, never()).updateSaleStatus(any(), any());
+    }
+
+    @Test
+    void testTurnOffRejectsOtherReleaseState() {
+        givenProduct(product(10L, true, false));
+
+        assertThatThrownBy(() -> service.turnOff(
+                new ActualStockOffRequest(List.of(10L), 7L, false, MasterStockState.PARTIAL)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("releaseMasterState 는 SOLD_OUT · STOPPED 만 받습니다");
     }
 
     @Test

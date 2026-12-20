@@ -2,6 +2,7 @@ package com.pms.service.masterstock;
 
 import com.pms.domain.MasterProduct;
 import com.pms.domain.MasterProductOption;
+import com.pms.domain.MasterSaleStatus;
 import com.pms.domain.ProductListing;
 import com.pms.domain.ProductListingOption;
 import com.pms.domain.SalePause;
@@ -189,5 +190,15 @@ class SalePauseWriterTest {
         Map<Long, ProductListingOption> saved = saved();
         assertThat(saved).containsOnlyKeys(101L);
         assertThat(saved.get(101L).getSalePause()).isEqualTo(SalePause.MASTER_SOLD_OUT);
+    }
+
+    /** FEATURE_2612_17 / D20: a stopped master is not offered for selling again. */
+    @Test
+    void testPausedOptionsSkipsStoppedMaster() {
+        given(masterProductRepository.findIdsBySaleStatus(List.of(1L), MasterSaleStatus.STOPPED))
+                .willReturn(List.of(1L));
+
+        assertThat(writer.pausedOptions(List.of(1L))).isEmpty();
+        verify(productListingRepository, never()).findWithSellerByMasterProductIdIn(any());
     }
 }

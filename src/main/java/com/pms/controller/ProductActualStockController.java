@@ -71,7 +71,7 @@ public class ProductActualStockController {
 
     @PostMapping("/actual-stock/off")
     @Operation(summary = "Switch the actual stock off", description = "E11: the products are counted as always in "
-            + "stock. releaseMasterId no longer sold out = 409.")
+            + "stock. releaseMasterId no longer in releaseMasterState = 409.")
     @SecurityRequirement(name = "bearerAuth")
     public ResponseEntity<ResponseDTO<MasterStockBatchResponse>> turnOff(
             @Valid @RequestBody ActualStockOffRequest request) {
