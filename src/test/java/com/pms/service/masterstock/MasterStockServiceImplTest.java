@@ -3,6 +3,7 @@ package com.pms.service.masterstock;
 import com.pms.domain.MasterProduct;
 import com.pms.domain.MasterProductComponent;
 import com.pms.domain.MasterProductOption;
+import com.pms.domain.MasterSaleStatus;
 import com.pms.domain.MasterStockMode;
 import com.pms.domain.MasterStockState;
 import com.pms.domain.Platform;
@@ -18,6 +19,8 @@ import com.pms.dto.response.SellerStockLine;
 import com.pms.dto.response.SoldOutPreviewResponse;
 import com.pms.dto.response.StockWarningLine;
 import com.pms.dto.response.RelatedMasterLine;
+import com.pms.exception.MasterSaleStatusChangedException;
+import com.pms.exception.MasterSaleStoppedException;
 import com.pms.exception.MasterStockStateChangedException;
 import com.pms.exception.ResourceNotFoundException;
 import com.pms.repository.MasterProductComponentRepository;
@@ -53,7 +56,9 @@ import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
  * FEATURE_2612_03 / PLAN §3-5: the saves of E1 · E2 · E6 per stock mode and sold-out state, the 400/404 rules and the
@@ -586,5 +591,139 @@ class MasterStockServiceImplTest {
         assertThatThrownBy(() -> service.releaseChannel(1L, 5L))
                 .isInstanceOf(ResourceNotFoundException.class)
                 .hasMessage("ProductListing not found with id: 5");
+    }
+
+    // ---- sale stop · resume (FEATURE_2612_17) ----
+
+    private void givenStopped(List<Long> asked, List<Long> stopped) {
+        given(masterProductRepository.findIdsBySaleStatus(asked, MasterSaleStatus.STOPPED)).willReturn(stopped);
+    }
+
+    @Test
+    void testStopSaleWritesOnlyTheSaleStatus() {
+        MasterProduct master = master(1L, MasterStockMode.ALWAYS_STOCKED);
+        givenMaster(master);
+        givenOptions(option(100L, 5));
+        givenListings(master, Map.of(5L, List.of(channel(50L, true, null))));
+        given(masterStockRecalculator.changedSince(any(), any())).willReturn(Map.of(5L, List.of(50L)));
+        given(channelStockPushService.push(Map.of(5L, List.of(50L)))).willReturn(List.of(
+                new StockPushLine(5L, Platform.COUPANG, "판매자A", "2개", StockPushLine.Result.PUSHED, null)));
+
+        MasterStockBatchResponse response = service.stopSale(List.of(1L));
+
+        verify(masterProductRepository, times(1)).updateSaleStatus(1L, "STOPPED");
+        verify(optionRepository, never()).save(any());
+        verify(productListingOptionRepository, never()).saveAll(any());
+        verifyNoInteractions(salePauseWriter);
+        assertThat(response.results().get(0).pushedCount()).isEqualTo(1);
+    }
+
+    @Test
+    void testStopSaleRejectsWholeRequestWhenOneIsAlreadyStopped() {
+        given(masterProductRepository.findScopedByIdIn(List.of(1L, 2L))).willReturn(List.of(
+                master(1L, MasterStockMode.ALWAYS_STOCKED), master(2L, MasterStockMode.ALWAYS_STOCKED)));
+        givenStopped(List.of(1L, 2L), List.of(2L));
+
+        assertThatThrownBy(() -> service.stopSale(List.of(1L, 2L)))
+                .isInstanceOf(MasterSaleStatusChangedException.class)
+                .hasMessage("그 사이 판매 상태가 바뀐 마스터가 있어 아무것도 바꾸지 않았습니다. 새로 불러온 뒤 다시 골라 주세요.");
+        verify(masterProductRepository, never()).updateSaleStatus(any(), any());
+        verify(channelStockPushService, never()).push(any());
+    }
+
+    @Test
+    void testResumeSaleAlwaysStockedClearsNumbers() {
+        MasterProduct master = master(1L, MasterStockMode.ALWAYS_STOCKED);
+        givenMaster(master);
+        givenOptions(option(100L, 5));
+        givenListings(master, Map.of(5L, List.of(channel(50L, true, 7))));
+        givenStopped(List.of(1L), List.of(1L));
+
+        service.resumeSale(List.of(1L), false);
+
+        verify(masterProductRepository, times(1)).updateSaleStatus(1L, "SELLING");
+        Map<Long, Integer> options = savedOptions();
+        assertThat(options).containsKey(100L);
+        assertThat(options.get(100L)).isNull();
+        Map<Long, Integer> channels = savedChannels();
+        assertThat(channels).containsKey(50L);
+        assertThat(channels.get(50L)).isNull();
+    }
+
+    @Test
+    void testResumeSaleActualRevivesChannelPause() {
+        givenMaster(master(7L, MasterStockMode.ACTUAL));
+        givenStopped(List.of(7L), List.of(7L));
+
+        service.resumeSale(List.of(7L), true);
+
+        InOrder order = inOrder(masterProductRepository, salePauseWriter, masterStockRecalculator);
+        order.verify(masterProductRepository).updateSaleStatus(7L, "SELLING");
+        order.verify(salePauseWriter).clearMaster(7L, EnumSet.allOf(SalePause.class));
+        order.verify(masterStockRecalculator).writeOptionStocks(7L);
+    }
+
+    @Test
+    void testResumeSaleRejectsWhenOneIsNotStopped() {
+        given(masterProductRepository.findScopedByIdIn(List.of(1L, 2L))).willReturn(List.of(
+                soldOutMaster(1L, MasterStockMode.ALWAYS_STOCKED), soldOutMaster(2L, MasterStockMode.ALWAYS_STOCKED)));
+        givenStopped(List.of(1L, 2L), List.of(1L));
+
+        assertThatThrownBy(() -> service.resumeSale(List.of(1L, 2L), false))
+                .isInstanceOf(MasterSaleStatusChangedException.class);
+        verify(masterProductRepository, never()).updateSaleStatus(any(), any());
+        verify(optionRepository, never()).save(any());
+        verify(channelStockPushService, never()).push(any());
+    }
+
+    @Test
+    void testSoldOutRejectsStoppedMaster() {
+        givenMaster(master(1L, MasterStockMode.ALWAYS_STOCKED));
+        givenOptions(option(100L, null));
+        givenStopped(List.of(1L), List.of(1L));
+
+        assertThatThrownBy(() -> service.soldOut(List.of(1L)))
+                .isInstanceOf(MasterSaleStoppedException.class)
+                .hasMessage("판매 중지된 상품입니다. [판매 재개] 를 먼저 누르세요.");
+        verify(optionRepository, never()).save(any());
+    }
+
+    @Test
+    void testReleaseChannelRejectsStoppedMaster() {
+        MasterProduct master = master(7L, MasterStockMode.ACTUAL);
+        givenMaster(master);
+        givenListings(master, Map.of(70L, List.of(paused(700L, SalePause.CHANNEL))));
+        givenStopped(List.of(7L), List.of(7L));
+
+        assertThatThrownBy(() -> service.releaseChannel(7L, 70L))
+                .isInstanceOf(MasterSaleStoppedException.class);
+        verify(salePauseWriter, never()).clearListing(any());
+    }
+
+    @Test
+    void testPauseChannelRejectsStoppedMaster() {
+        MasterProduct master = master(7L, MasterStockMode.ACTUAL);
+        givenMaster(master);
+        givenListings(master, Map.of(70L, List.of(channel(700L, true, null))));
+        givenStopped(List.of(7L), List.of(7L));
+
+        assertThatThrownBy(() -> service.pauseChannel(7L, 70L))
+                .isInstanceOf(MasterSaleStoppedException.class);
+        verify(salePauseWriter, never()).pauseListing(any());
+    }
+
+    @Test
+    void testClearSalePausesRejectsStoppedMaster() {
+        MasterProduct master = master(7L, MasterStockMode.ACTUAL);
+        ProductListing listing = ProductListing.builder().id(70L).platform(Platform.COUPANG).name("셀70")
+                .masterProduct(master).build();
+        given(productListingOptionRepository.findWithConfigByIdIn(List.of(700L))).willReturn(List.of(
+                paused(700L, SalePause.CHANNEL).toBuilder().productListing(listing).build()));
+        given(masterProductRepository.findScopedByIdIn(any())).willReturn(List.of(master));
+        givenStopped(List.of(7L), List.of(7L));
+
+        assertThatThrownBy(() -> service.clearSalePauses(List.of(700L)))
+                .isInstanceOf(MasterSaleStoppedException.class);
+        verify(salePauseWriter, never()).clearOptions(any());
     }
 }

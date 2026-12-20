@@ -4,6 +4,7 @@ import com.pms.common.TestJpaConfig;
 import com.pms.domain.ListingStatus;
 import com.pms.domain.MasterProduct;
 import com.pms.domain.MasterProductOption;
+import com.pms.domain.MasterSaleStatus;
 import com.pms.domain.MasterStockState;
 import com.pms.domain.Platform;
 import com.pms.domain.ProductListing;
@@ -317,6 +318,66 @@ class MasterProductRepositoryTest {
         assertThat(rows.get(0)).containsExactly(id, MasterStockState.SOLD_OUT);
         // The managed entity keeps the old value — only the scalar read sees the new one.
         assertThat(em.find(MasterProduct.class, id).getStockState()).isEqualTo(MasterStockState.IN_STOCK);
+    }
+
+    // ------------------------------------------------------------- sale status (FEATURE_2612_17 / D8 · D9)
+
+    @Test
+    void stoppedMasters_areOnlyInTheStoppedTab() {
+        Long a = em.persist(master("가", MasterStockState.SOLD_OUT)).getId();
+        Long b = em.persist(master("나", MasterStockState.PARTIAL)).getId();
+        Long c = em.persist(master("다", MasterStockState.IN_STOCK)).getId();
+        em.persist(master("라", MasterStockState.SOLD_OUT));
+        em.flush();
+        List.of(a, b, c).forEach(id -> repository.updateSaleStatus(id, "STOPPED"));
+
+        assertThat(tab("STOPPED")).containsExactlyInAnyOrder("가", "나", "다");
+        assertThat(tab("SOLD_OUT")).containsExactly("라");
+        assertThat(tab("PARTIAL")).isEmpty();
+        assertThat(tab("IN_STOCK")).isEmpty();
+        assertThat(repository.countByStockState(null)).isEqualTo(4);
+    }
+
+    @Test
+    void updateSaleStatus_writesOnlyThatColumn() {
+        Long id = em.persist(master("가", MasterStockState.SOLD_OUT)).getId();
+        em.flush();
+
+        repository.updateSaleStatus(id, "STOPPED");
+        em.clear();
+
+        MasterProduct found = em.find(MasterProduct.class, id);
+        assertThat(found.getSaleStatus()).isEqualTo(MasterSaleStatus.STOPPED);
+        assertThat(found.getStockState()).isEqualTo(MasterStockState.SOLD_OUT);
+        assertThat(found.getName()).isEqualTo("가");
+    }
+
+    @Test
+    void findIdsBySaleStatus_readsTheDatabaseNotTheManagedEntity() {
+        Long a = em.persist(master("가", MasterStockState.IN_STOCK)).getId();
+        Long b = em.persist(master("나", MasterStockState.IN_STOCK)).getId();
+        em.flush();
+
+        repository.updateSaleStatus(a, "STOPPED");
+
+        assertThat(repository.findIdsBySaleStatus(List.of(a, b), MasterSaleStatus.STOPPED)).containsExactly(a);
+        assertThat(em.find(MasterProduct.class, a).getSaleStatus()).isEqualTo(MasterSaleStatus.SELLING);
+    }
+
+    @Test
+    void save_detachedMasterKeepsTheSaleStatus() {
+        MasterProduct detached = em.persist(master("가", MasterStockState.IN_STOCK));
+        em.flush();
+        em.clear();
+        repository.updateSaleStatus(detached.getId(), "STOPPED");
+
+        repository.save(detached.toBuilder().name("나").build());
+        em.flush();
+        em.clear();
+
+        MasterProduct found = em.find(MasterProduct.class, detached.getId());
+        assertThat(found.getName()).isEqualTo("나");
+        assertThat(found.getSaleStatus()).isEqualTo(MasterSaleStatus.STOPPED);
     }
 
     @Test

@@ -1,6 +1,7 @@
 package com.pms.service.masterstock;
 
 import com.pms.domain.MasterProductOption;
+import com.pms.domain.MasterSaleStatus;
 import com.pms.domain.ProductListing;
 import com.pms.domain.ProductListingOption;
 import com.pms.repository.ProductListingOptionRepository;
@@ -17,8 +18,8 @@ import java.util.Objects;
  * The market stock of a master's channel options — compare before/after and clamp (FEATURE_2611_19 / D27 · 102/D5,
  * moved here from {@code MasterProductServiceImpl} by FEATURE_2612_03 so the master stock endpoints share it).
  *
- * <p>Market value = {@link ListingStockPolicy#resolve} (channel ?? master ?? 9999). Only <b>active</b> channel options
- * are compared; a value that stayed the same is not sent (D10). Channel stock never exceeds the master's (102/D5).</p>
+ * <p>Market value = {@link ListingStockPolicy#resolve} (0 for a stopped master, else channel ?? master ?? 9999). Only
+ * <b>active</b> channel options are compared; a value that stayed the same is not sent (D10). Channel stock never exceeds the master's (102/D5).</p>
  *
  * <p>❌ Do not re-implement these comparisons in a private method — the one channel stock comparison lives here.</p>
  */
@@ -37,12 +38,13 @@ public final class MasterChannelStocks {
     }
 
     /**
-     * FEATURE_2611_19 / D27: the market stock ({@link ListingStockPolicy#resolve} — channel ?? master ?? 9999) of every
-     * <b>active</b> channel option linked to {@code masterOption}, by listing id → option id.
+     * FEATURE_2611_19 / D27: the market stock ({@link ListingStockPolicy#resolve} — 0 for a stopped master, else
+     * channel ?? master ?? 9999) of every <b>active</b> channel option linked to {@code masterOption}, by listing id → option id.
      */
     public static Map<Long, Map<Long, Integer>> marketStocks(ProductListingRepository listings,
                                                              ProductListingOptionRepository listingOptions,
-                                                             Long masterId, MasterProductOption masterOption) {
+                                                             Long masterId, MasterProductOption masterOption,
+                                                             MasterSaleStatus saleStatus) {
         Map<Long, Map<Long, Integer>> byListing = new LinkedHashMap<>();
         for (ProductListing cell : listings.findByMasterProductId(masterId)) {
             Map<Long, Integer> stocks = new LinkedHashMap<>();
@@ -50,7 +52,7 @@ public final class MasterChannelStocks {
                     .filter(cellOption -> linkedTo(cellOption, masterOption.getId()))
                     .filter(cellOption -> Boolean.TRUE.equals(cellOption.getActive()))
                     .forEach(cellOption -> stocks.put(cellOption.getId(),
-                            ListingStockPolicy.resolve(cellOption, masterOption)));
+                            ListingStockPolicy.resolve(cellOption, masterOption, saleStatus)));
             if (!stocks.isEmpty()) {
                 byListing.put(cell.getId(), stocks);
             }
@@ -61,11 +63,13 @@ public final class MasterChannelStocks {
     /**
      * FEATURE_2612_03: the market stock of <b>every active</b> channel option of the master (linked and channel-only),
      * by listing id → option id. A linked option resolves against its master option from {@code masterOptions}; a
-     * channel-only option (or one whose master option is not in the list) resolves against null.
+     * channel-only option (or one whose master option is not in the list) resolves against null. A stopped master gives 0
+     * for every option (FEATURE_2612_17 / D10).
      */
     public static Map<Long, Map<Long, Integer>> allMarketStocks(ProductListingRepository listings,
                                                                 ProductListingOptionRepository listingOptions,
-                                                                Long masterId, List<MasterProductOption> masterOptions) {
+                                                                Long masterId, List<MasterProductOption> masterOptions,
+                                                                MasterSaleStatus saleStatus) {
         Map<Long, MasterProductOption> masterOptionById = new LinkedHashMap<>();
         masterOptions.forEach(option -> masterOptionById.put(option.getId(), option));
         Map<Long, Map<Long, Integer>> byListing = new LinkedHashMap<>();
@@ -76,7 +80,7 @@ public final class MasterChannelStocks {
                     .forEach(cellOption -> {
                         MasterProductOption linked = cellOption.getMasterProductOption();
                         MasterProductOption master = linked == null ? null : masterOptionById.get(linked.getId());
-                        stocks.put(cellOption.getId(), ListingStockPolicy.resolve(cellOption, master));
+                        stocks.put(cellOption.getId(), ListingStockPolicy.resolve(cellOption, master, saleStatus));
                     });
             if (!stocks.isEmpty()) {
                 byListing.put(cell.getId(), stocks);

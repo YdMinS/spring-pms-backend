@@ -8,7 +8,8 @@ import com.pms.dto.response.SoldOutPreviewResponse;
 import java.util.List;
 
 /**
- * Master sold-out · release · channel pause (FEATURE_2612_03 / E1 · E2 · E6, FEATURE_2612_13 / E1P · E2P · E7).
+ * Master sold-out · release · channel pause (FEATURE_2612_03 / E1 · E2 · E6, FEATURE_2612_13 / E1P · E2P · E7) and the
+ * sale stop · resume (FEATURE_2612_17).
  *
  * <p>Every write saves in one transaction, then sends the channel options whose market value moved
  * ({@code ChannelStockPushService.push}) after the commit — a market refusal never undoes the save (D9).</p>
@@ -18,6 +19,7 @@ public interface MasterStockService {
     /**
      * E1: sells out every given master (all or nothing — an unknown id is a 404 for the whole request, R15). An ACTUAL
      * master is paused ({@code MASTER_SOLD_OUT}, FEATURE_2612_13 / D62 · D63) — its numbers stay.
+     * A stopped master is a 409 (FEATURE_2612_17 / D12).
      */
     MasterStockBatchResponse soldOut(List<Long> masterIds);
 
@@ -35,14 +37,29 @@ public interface MasterStockService {
     ReleasePreviewResponse releasePreview(List<Long> masterIds);
 
     /**
+     * FEATURE_2612_17 / D3 · D8: stops every given master — only sale_status changes, the stock numbers and pauses stay;
+     * every market gets 0. One already stopped rejects the whole request (409, D16).
+     */
+    MasterStockBatchResponse stopSale(List<Long> masterIds);
+
+    /**
+     * FEATURE_2612_17 / D5 · D19: sets sale_status back to SELLING and runs the release (E2) in the same save. One not
+     * stopped rejects the whole request (409, D16).
+     */
+    MasterStockBatchResponse resumeSale(List<Long> masterIds, boolean reviveChannelPauses);
+
+    /**
      * E6: releases one channel listing of the master. ACTUAL = every pause of the channel cleared, then recomputed (D68);
-     * nothing to release is a 409 (FEATURE_2612_04 / D23 · D24).
+     * nothing to release is a 409 (FEATURE_2612_04 / D23 · D24). A stopped master is a 409 (FEATURE_2612_17 / D12).
      */
     MasterStockResult releaseChannel(Long masterId, Long listingId);
 
-    /** E7: pauses one channel listing of an ACTUAL master ({@code CHANNEL}, D68). */
+    /** E7: pauses one channel listing of an ACTUAL master ({@code CHANNEL}, D68). A stopped master is a 409 (FEATURE_2612_17 / D12). */
     MasterStockResult pauseChannel(Long masterId, Long listingId);
 
-    /** E14: clears the sale pause of these channel options and recomputes their masters (D66 [다시 팔기]). */
+    /**
+     * E14: clears the sale pause of these channel options and recomputes their masters (D66 [다시 팔기]).
+     * A stopped master is a 409 (FEATURE_2612_17 / D12).
+     */
     MasterStockBatchResponse clearSalePauses(List<Long> listingOptionIds);
 }

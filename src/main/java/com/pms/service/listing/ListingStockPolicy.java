@@ -1,15 +1,17 @@
 package com.pms.service.listing;
 
 import com.pms.domain.MasterProductOption;
+import com.pms.domain.MasterSaleStatus;
+import com.pms.domain.ProductListing;
 import com.pms.domain.ProductListingOption;
 
 /**
- * Stock-quantity resolution for options (FEATURE_2608_06 / 102). The single place that knows the rule
- * {@code channel ?? master ?? 9999}. {@link #resolve} callers: the payload builders of the four listing adapters
- * (Coupang, 11st, ESM, LotteON) and the stock push after a save (ChannelStockPushServiceImpl, plus
- * MasterChannelStocks.marketStocks / allMarketStocks, which pick the options to send — FEATURE_2611_19). {@link #ceiling}
- * callers: the per-channel stock write (ceiling validation), the master-save clamp, and the matrix/option
- * responses (maxStock).
+ * Stock-quantity resolution for options (FEATURE_2608_06 / 102). The single place that knows the rule: a stopped
+ * master = 0 (FEATURE_2612_17 / D10), else {@code channel ?? master ?? 9999}. {@link #resolve} callers: the payload
+ * builders of the four listing adapters (Coupang, 11st, ESM, LotteON) and the stock push after a save
+ * (ChannelStockPushServiceImpl, plus MasterChannelStocks.marketStocks / allMarketStocks, which pick the options to
+ * send — FEATURE_2611_19). {@link #ceiling} callers: the per-channel stock write (ceiling validation), the
+ * master-save clamp, and the matrix/option responses (maxStock).
  *
  * <p>⚠️ Keep it stateless and logic-free — a follow-up may turn the master value from "typed in by hand" into
  * a computed one (per-product / per-seller stock), and one source keeps these callers from drifting.</p>
@@ -38,10 +40,15 @@ public final class ListingStockPolicy {
     }
 
     /**
-     * Value actually pushed to the market = 0 while the channel option is paused (FEATURE_2612_13 / D62), else channel override ?? master default ?? {@link #DEFAULT_STOCK_QUANTITY}.
-     * Both arguments may be null. ⚠️ 0 is a real value (sold out), never treated as "unset".
+     * Value actually pushed to the market = 0 when the master is stopped (FEATURE_2612_17 / D10) or the channel option
+     * is paused (FEATURE_2612_13 / D62), else channel override ?? master default ?? {@link #DEFAULT_STOCK_QUANTITY}.
+     * Every argument may be null; a null sale status counts as SELLING. ⚠️ 0 is a real value (sold out), never treated
+     * as "unset".
      */
-    public static int resolve(ProductListingOption channel, MasterProductOption master) {
+    public static int resolve(ProductListingOption channel, MasterProductOption master, MasterSaleStatus saleStatus) {
+        if (saleStatus == MasterSaleStatus.STOPPED) {
+            return 0;
+        }
         if (channel != null && channel.getSalePause() != null) {
             return 0;
         }
@@ -49,5 +56,15 @@ public final class ListingStockPolicy {
             return channel.getStockQuantity();
         }
         return ceiling(master);
+    }
+
+    /**
+     * Sale status of the listing's master — the third argument of {@link #resolve}; null without a listing or master.
+     * ⚠️ Follows the LAZY master: call it inside the transaction that read the listing.
+     */
+    public static MasterSaleStatus saleStatusOf(ProductListing listing) {
+        return listing == null || listing.getMasterProduct() == null
+                ? null
+                : listing.getMasterProduct().getSaleStatus();
     }
 }

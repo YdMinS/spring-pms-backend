@@ -15,6 +15,7 @@ import com.pms.domain.MasterProductComponent;
 import com.pms.domain.MasterProductImage;
 import com.pms.domain.MasterProductOption;
 import com.pms.domain.MasterProductOptionItem;
+import com.pms.domain.MasterSaleStatus;
 import com.pms.domain.MasterStockState;
 import com.pms.domain.Product;
 import com.pms.domain.ProductListing;
@@ -404,7 +405,36 @@ class MasterProductControllerTest extends BaseIntegrationTest {
                 .andExpect(jsonPath("$.data.all").value(1))
                 .andExpect(jsonPath("$.data.inStock").value(0))
                 .andExpect(jsonPath("$.data.partial").value(0))
-                .andExpect(jsonPath("$.data.soldOut").value(1));
+                .andExpect(jsonPath("$.data.soldOut").value(1))
+                .andExpect(jsonPath("$.data.stopped").value(0));
+    }
+
+    /** FEATURE_2612_17 / D8 · D9: a stopped master counts only in its own tab, even when it is sold out too. */
+    @Test
+    void stockStateCounts_adminToken_countsStopped() throws Exception {
+        masterProductRepository.save(MasterProduct.builder().name("탭개수중지").active(true)
+                .saleStatus(MasterSaleStatus.STOPPED).stockState(MasterStockState.SOLD_OUT).build());
+
+        mockMvc.perform(get(PATH + "/stock-state-counts").param("search", "탭개수중지")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.all").value(1))
+                .andExpect(jsonPath("$.data.soldOut").value(0))
+                .andExpect(jsonPath("$.data.stopped").value(1));
+    }
+
+    @Test
+    void list_stoppedFilter_returnsOnlyStopped() throws Exception {
+        masterProductRepository.save(MasterProduct.builder()
+                .name("탭필터중지").active(true).saleStatus(MasterSaleStatus.STOPPED).build());
+        masterProductRepository.save(MasterProduct.builder().name("탭필터중지아님").active(true).build());
+
+        mockMvc.perform(get(PATH).param("search", "탭필터중지").param("stockState", "STOPPED")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content.length()").value(1))
+                .andExpect(jsonPath("$.data.content[0].name").value("탭필터중지"))
+                .andExpect(jsonPath("$.data.content[0].stockState").value("STOPPED"));
     }
 
     @Test

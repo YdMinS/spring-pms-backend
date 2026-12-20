@@ -260,7 +260,7 @@ public interface ListingChannel {
      * this call was refused with that message.
      *
      * @param cell   the listing on the market
-     * @param pushes option + the market stock to send (channel ?? master ?? 9999)
+     * @param pushes option + the market stock to send (0 for a stopped master, else channel ?? master ?? 9999)
      * @param acct   the marketplace account (credentials)
      * @return the market's own refusal text by our option id — an id that is absent was accepted
      */

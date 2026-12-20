@@ -10,6 +10,7 @@ import com.pms.domain.ListingStatus;
 import com.pms.domain.MarketplaceAccount;
 import com.pms.domain.MasterProduct;
 import com.pms.domain.MasterProductOption;
+import com.pms.domain.MasterSaleStatus;
 import com.pms.domain.Platform;
 import com.pms.domain.PlatformCategory;
 import com.pms.domain.ProductListing;
@@ -175,6 +176,22 @@ class LotteonListingAdapterTest {
         JsonNode product = posted(LotteonPaths.REGISTER);
         assertThat(product.path("sitmYn").asText()).isEqualTo("N");
         assertThat(product.path("itmLst").path(0).has("itmOptLst")).isFalse();
+    }
+
+    // FEATURE_2612_17 / D10: a stopped master sends 0, not the stored number.
+    @Test
+    void register_stoppedMaster_sendsZero() throws Exception {
+        ProductListing stopped = cell.toBuilder()
+                .masterProduct(master.toBuilder().saleStatus(MasterSaleStatus.STOPPED).build()).build();
+        given(shippingResolver.resolve(stopped)).willReturn(shipping());
+        options(option(11L, "1L", "9900", null, true, null));
+        answer(LotteonPaths.REGISTER, "{\"returnCode\":\"0000\",\"data\":[{\"spdNo\":\"LO7\",\"resultCode\":\"0000\"}]}");
+
+        adapter.register(stopped, gen, account);
+
+        JsonNode stock = posted(LotteonPaths.REGISTER).path("itmLst").path(0).path("stkQty");
+        assertThat(stock.isNumber()).isTrue();
+        assertThat(stock.asInt()).isZero();
     }
 
     @Test

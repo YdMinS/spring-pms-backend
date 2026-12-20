@@ -68,7 +68,7 @@ public class MasterProductResponse {
             example = "0")
     private int shortageUnits;
 
-    @Schema(description = "FEATURE_2612_16 / D9: sold-out state computed from the stored column and the channel options (IN_STOCK | PARTIAL | SOLD_OUT)",
+    @Schema(description = "FEATURE_2612_16 / D9: sold-out state computed from the stored column and the channel options (IN_STOCK | PARTIAL | SOLD_OUT | STOPPED)",
             example = "IN_STOCK", nullable = true)
     private String stockState;
 

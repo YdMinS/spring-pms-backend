@@ -1,0 +1,22 @@
+# Master sale status (FEATURE_2612_17 / D8).
+#   144-1 master_product.sale_status = the sale status a person sets on a master (SELLING | STOPPED).
+#         STOPPED = every market gets stock 0 until a person resumes it. Existing masters = SELLING (the default).
+# ⚠️ No true/false column → no MySQL BIT follow-up.
+# ⚠️ stock_state is untouched: STOPPED is never written there.
+databaseChangeLog:
+
+  - changeSet:
+      id: 144-1-master-sale-status
+      author: oclyx
+      comment: "FEATURE_2612_17 D8: master_product.sale_status (SELLING | STOPPED), existing masters = SELLING."
+      changes:
+        - addColumn:
+            tableName: master_product
+            columns:
+              - column:
+                  name: sale_status
+                  type: VARCHAR(20)
+                  defaultValue: SELLING
+                  constraints: { nullable: false }
+      rollback:
+        - dropColumn: { tableName: master_product, columnName: sale_status }

@@ -3,6 +3,7 @@ package com.pms.service.masterstock;
 import com.pms.domain.MasterProduct;
 import com.pms.domain.MasterProductComponent;
 import com.pms.domain.MasterProductOption;
+import com.pms.domain.MasterSaleStatus;
 import com.pms.domain.MasterStockMode;
 import com.pms.domain.MasterStockState;
 import com.pms.domain.ProductListing;
@@ -17,6 +18,8 @@ import com.pms.dto.response.ReleasePreviewResponse;
 import com.pms.dto.response.SellerStockLine;
 import com.pms.dto.response.SoldOutPreviewResponse;
 import com.pms.dto.response.StockWarningLine;
+import com.pms.exception.MasterSaleStatusChangedException;
+import com.pms.exception.MasterSaleStoppedException;
 import com.pms.exception.MasterStockStateChangedException;
 import com.pms.exception.ResourceNotFoundException;
 import com.pms.repository.MasterProductComponentRepository;
@@ -52,7 +55,7 @@ import java.util.stream.Collectors;
 /**
  * Master stock endpoints (FEATURE_2612_03 / E1 · E2 · E6 · R3 · R7 · R15 · R17, FEATURE_2612_13 / E1P · E2P · E7 · E14 · D62 ~ D68).
  *
- * <p>Common flow: validate (no writes) → {@code transactionTemplate.execute}(lock → a release re-reads the sold-out state with a scalar query (never the persistence context) and checks it, 409 when it moved (FEATURE_2612_04 / D20 · R6) → save → targets) → after the commit
+ * <p>Common flow: validate (no writes) → {@code transactionTemplate.execute}(lock → a release re-reads the sold-out state with a scalar query (never the persistence context) and checks it, 409 when it moved (FEATURE_2612_04 / D20 · R6); the sale status is read the same way (FEATURE_2612_17 / D12 · D16) → save → targets) → after the commit
  * {@link ChannelStockPushService#push} per master (only when something moved) → {@link MasterStockResult}. Shortage
  * records are neither read nor written here (D50); the stock ledger is not read.</p>
  */
@@ -87,6 +90,7 @@ public class MasterStockServiceImpl implements MasterStockService {
             List<MasterProduct> byId = masters.stream()
                     .sorted((a, b) -> a.getId().compareTo(b.getId())).toList();
             byId.forEach(master -> masterStockRecalculator.lockComponents(master.getId()));
+            requireNotStopped(byId.stream().map(MasterProduct::getId).toList());
             Map<Long, Map<Long, List<Long>>> moved = new LinkedHashMap<>();
             for (MasterProduct master : byId) {
                 Long id = master.getId();
@@ -176,16 +180,34 @@ public class MasterStockServiceImpl implements MasterStockService {
     @Override
     @Transactional(propagation = Propagation.SUPPORTS)
     public MasterStockBatchResponse release(List<Long> masterIds, boolean reviveChannelPauses) {
+        return releaseMasters(masterIds, reviveChannelPauses, false);
+    }
+
+    /**
+     * E2 and the sale resume share this one release (FEATURE_2612_17 / R7). {@code resume} = the masters must be stopped
+     * (sold out or not, D5) and go back to SELLING first; otherwise they must be sold out.
+     */
+    private MasterStockBatchResponse releaseMasters(List<Long> masterIds, boolean reviveChannelPauses, boolean resume) {
         List<MasterProduct> masters = requireScopedMasters(masterIds);
         Map<Long, Map<Long, Map<Long, Integer>>> before = snapshots(masters);
         Map<Long, Map<Long, List<Long>>> targets = transactionTemplate.execute(status -> {
             masters.stream()
                     .sorted((a, b) -> a.getId().compareTo(b.getId()))
                     .forEach(master -> masterStockRecalculator.lockComponents(master.getId()));
-            requireMasterSoldOut(masters.stream().map(MasterProduct::getId).toList());
+            List<Long> ids = masters.stream().map(MasterProduct::getId).toList();
+            if (resume) {
+                if (masterProductRepository.findIdsBySaleStatus(ids, MasterSaleStatus.STOPPED).size() != ids.size()) {
+                    throw new MasterSaleStatusChangedException();
+                }
+            } else {
+                requireMasterSoldOut(ids);
+            }
             Map<Long, Map<Long, List<Long>>> moved = new LinkedHashMap<>();
             for (MasterProduct master : masters) {
                 Long id = master.getId();
+                if (resume) {
+                    masterProductRepository.updateSaleStatus(id, MasterSaleStatus.SELLING.name());
+                }
                 if (master.getStockMode() == MasterStockMode.ACTUAL) {
                     // FEATURE_2612_13 / D67: the master pause goes; the channel pause only when revived.
                     salePauseWriter.clearMaster(id, reviveChannelPauses
@@ -232,6 +254,38 @@ public class MasterStockServiceImpl implements MasterStockService {
         return new ReleasePreviewResponse(lines);
     }
 
+    // ---------------------------------------------------------------- sale stop · resume (FEATURE_2612_17)
+
+    @Override
+    @Transactional(propagation = Propagation.SUPPORTS)
+    public MasterStockBatchResponse stopSale(List<Long> masterIds) {
+        List<MasterProduct> masters = requireScopedMasters(masterIds);
+        List<Long> ids = masters.stream().map(MasterProduct::getId).toList();
+        Map<Long, Map<Long, Map<Long, Integer>>> before = snapshots(masters);
+        Map<Long, Map<Long, List<Long>>> targets = transactionTemplate.execute(status -> {
+            ids.stream().sorted().forEach(masterStockRecalculator::lockComponents);
+            if (!masterProductRepository.findIdsBySaleStatus(ids, MasterSaleStatus.STOPPED).isEmpty()) {
+                throw new MasterSaleStatusChangedException();
+            }
+            Map<Long, Map<Long, List<Long>>> moved = new LinkedHashMap<>();
+            for (Long id : ids) {
+                // D8 · D10: the numbers and pauses stay — a stopped master resolves to 0 for every channel option.
+                masterProductRepository.updateSaleStatus(id, MasterSaleStatus.STOPPED.name());
+                moved.put(id, masterStockRecalculator.changedSince(before.get(id), id));
+            }
+            return moved;
+        });
+        return new MasterStockBatchResponse(masters.stream()
+                .map(master -> MasterStockResult.of(master, null, push(targets.get(master.getId()))))
+                .toList());
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.SUPPORTS)
+    public MasterStockBatchResponse resumeSale(List<Long> masterIds, boolean reviveChannelPauses) {
+        return releaseMasters(masterIds, reviveChannelPauses, true);
+    }
+
     // ---------------------------------------------------------------- E6 · E7
 
     @Override
@@ -243,6 +297,7 @@ public class MasterStockServiceImpl implements MasterStockService {
         if (master.getStockMode() == MasterStockMode.ACTUAL) {
             Map<Long, List<Long>> targets = transactionTemplate.execute(status -> {
                 masterStockRecalculator.lockComponents(masterId);
+                requireNotStopped(List.of(masterId));
                 boolean paused = productListingOptionRepository.findByProductListingId(listing.getId()).stream()
                         .anyMatch(option -> option.getSalePause() != null);
                 if (!paused) {
@@ -258,6 +313,7 @@ public class MasterStockServiceImpl implements MasterStockService {
         boolean soldOut = masterStockRecalculator.isSoldOut(masterId);
         Map<Long, List<Long>> targets = transactionTemplate.execute(status -> {
             masterStockRecalculator.lockComponents(masterId);
+            requireNotStopped(List.of(masterId));
             requireChannelSoldOut(masterId, listing.getId(), soldOut);
             if (soldOut) {
                 // R7: the other listings stay sold out — their empty linked options get their own 0 first.
@@ -288,6 +344,7 @@ public class MasterStockServiceImpl implements MasterStockService {
         Map<Long, Map<Long, Integer>> before = masterStockRecalculator.snapshot(masterId);
         Map<Long, List<Long>> targets = transactionTemplate.execute(status -> {
             masterStockRecalculator.lockComponents(masterId);
+            requireNotStopped(List.of(masterId));
             // FEATURE_2612_13 / D68: every active option of the channel gets CHANNEL.
             salePauseWriter.pauseListing(listing.getId());
             masterStockRecalculator.writeStockState(masterId);
@@ -322,6 +379,7 @@ public class MasterStockServiceImpl implements MasterStockService {
         Map<Long, Map<Long, Map<Long, Integer>>> before = snapshots(masters);
         Map<Long, Map<Long, List<Long>>> targets = transactionTemplate.execute(status -> {
             masters.forEach(master -> masterStockRecalculator.lockComponents(master.getId()));
+            requireNotStopped(new ArrayList<>(masterIdSet));
             salePauseWriter.clearOptions(ids);
             Map<Long, Map<Long, List<Long>>> moved = new LinkedHashMap<>();
             for (MasterProduct master : masters) {
@@ -356,6 +414,18 @@ public class MasterStockServiceImpl implements MasterStockService {
             masters.add(master);
         }
         return masters;
+    }
+
+    /**
+     * FEATURE_2612_17 / D12 · R3: none of the masters may be stopped (scalar read after the lock) — else nothing is saved.
+     */
+    private void requireNotStopped(Collection<Long> masterIds) {
+        if (masterIds.isEmpty()) {
+            return;
+        }
+        if (!masterProductRepository.findIdsBySaleStatus(masterIds, MasterSaleStatus.STOPPED).isEmpty()) {
+            throw new MasterSaleStoppedException();
+        }
     }
 
     /**

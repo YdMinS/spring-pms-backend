@@ -21,7 +21,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * Master sold-out · release · channel pause (FEATURE_2612_03 / E1 · E2 · E6, FEATURE_2612_13 / E1P · E2P · E7).
+ * Master sold-out · release · channel pause (FEATURE_2612_03 / E1 · E2 · E6, FEATURE_2612_13 / E1P · E2P · E7) and the
+ * sale stop · resume (FEATURE_2612_17).
  *
  * <p>ADMIN-only via the global {@code /api/admin/**} rule (SecurityConfig). Tenant scoping is enforced in the
  * service (tenant-filtered reads).</p>
@@ -29,14 +30,15 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/admin/master-products")
 @RequiredArgsConstructor
-@Tag(name = "Master Stock", description = "Master sold-out, release and channel pause API (ADMIN only)")
+@Tag(name = "Master Stock", description = "Master sold-out, release, sale stop and channel pause API (ADMIN only)")
 public class MasterStockController {
 
     private final MasterStockService masterStockService;
 
     @PostMapping("/sold-out")
     @Operation(summary = "Sell out masters", description = "E1: an ALWAYS_STOCKED master goes to 0; an ACTUAL master "
-            + "pauses its channel options (numbers kept). An unknown id rejects the whole request (404).")
+            + "pauses its channel options (numbers kept). An unknown id rejects the whole request (404). "
+            + "A stopped master rejects it too (409).")
     @SecurityRequirement(name = "bearerAuth")
     public ResponseEntity<ResponseDTO<MasterStockBatchResponse>> soldOut(
             @Valid @RequestBody MasterSoldOutRequest request) {
@@ -69,6 +71,25 @@ public class MasterStockController {
     public ResponseEntity<ResponseDTO<ReleasePreviewResponse>> releasePreview(
             @Valid @RequestBody MasterSoldOutRequest request) {
         return ResponseEntity.ok(ResponseDTO.success(masterStockService.releasePreview(request.getMasterIds())));
+    }
+
+    @PostMapping("/sale-stop")
+    @Operation(summary = "Stop selling masters", description = "Every market gets stock 0; the stored stock stays. "
+            + "A master already stopped rejects the whole request (409).")
+    @SecurityRequirement(name = "bearerAuth")
+    public ResponseEntity<ResponseDTO<MasterStockBatchResponse>> stopSale(
+            @Valid @RequestBody MasterSoldOutRequest request) {
+        return ResponseEntity.ok(ResponseDTO.success(masterStockService.stopSale(request.getMasterIds())));
+    }
+
+    @PostMapping("/sale-resume")
+    @Operation(summary = "Resume stopped masters", description = "Sale status back to SELLING plus the release of E2. "
+            + "A master not stopped rejects the whole request (409).")
+    @SecurityRequirement(name = "bearerAuth")
+    public ResponseEntity<ResponseDTO<MasterStockBatchResponse>> resumeSale(
+            @Valid @RequestBody MasterReleaseRequest request) {
+        return ResponseEntity.ok(ResponseDTO.success(
+                masterStockService.resumeSale(request.getMasterIds(), request.revive())));
     }
 
     @PostMapping("/{id}/channels/{listingId}/sold-out/release")

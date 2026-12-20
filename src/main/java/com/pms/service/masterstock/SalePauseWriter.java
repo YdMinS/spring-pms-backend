@@ -2,6 +2,7 @@ package com.pms.service.masterstock;
 
 import com.pms.domain.MasterProduct;
 import com.pms.domain.MasterProductOption;
+import com.pms.domain.MasterSaleStatus;
 import com.pms.domain.ProductListing;
 import com.pms.domain.ProductListingOption;
 import com.pms.domain.SalePause;
@@ -16,6 +17,7 @@ import org.springframework.stereotype.Component;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -150,10 +152,19 @@ public class SalePauseWriter {
         masterStockRecalculator.writeStockState(masterId);
     }
 
-    /** D66: the active, paused options of these masters — master id, channel id, option id ascending. */
+    /**
+     * D66: the active, paused options of these masters — master id, channel id, option id ascending. A stopped master's
+     * options are left out (FEATURE_2612_17 / D20).
+     */
     public List<PausedOptionView> pausedOptions(Collection<Long> masterIds) {
         List<PausedOptionView> views = new ArrayList<>();
-        List<Long> ids = masterIds.stream().distinct().sorted().toList();
+        List<Long> sorted = masterIds.stream().distinct().sorted().toList();
+        if (sorted.isEmpty()) {
+            return views;
+        }
+        Set<Long> stopped = new HashSet<>(
+                masterProductRepository.findIdsBySaleStatus(sorted, MasterSaleStatus.STOPPED));
+        List<Long> ids = sorted.stream().filter(id -> !stopped.contains(id)).toList();
         if (ids.isEmpty()) {
             return views;
         }
