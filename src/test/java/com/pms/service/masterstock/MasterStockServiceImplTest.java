@@ -70,6 +70,7 @@ class MasterStockServiceImplTest {
     @Mock private MasterStockRecalculator masterStockRecalculator;
     @Mock private SalePauseWriter salePauseWriter;
     @Mock private ProductStockReader productStockReader;
+    @Mock private MasterStockStateReader masterStockStateReader;
     @Mock private ChannelStockPushService channelStockPushService;
     @Mock private TransactionTemplate transactionTemplate;
     @InjectMocks private MasterStockServiceImpl service;
@@ -128,6 +129,8 @@ class MasterStockServiceImplTest {
                 .thenReturn(List.of(master));
         lenient().when(masterProductRepository.findStockStatesByIdIn(List.of(master.getId())))
                 .thenReturn(List.<Object[]>of(new Object[] {master.getId(), master.getStockState()}));
+        lenient().when(masterStockStateReader.states(List.of(master.getId())))
+                .thenReturn(Map.of(master.getId(), master.getStockState()));
     }
 
     private void givenOptions(MasterProductOption... options) {
@@ -244,6 +247,23 @@ class MasterStockServiceImplTest {
         verify(masterProductRepository, never()).save(any());
     }
 
+    /** FEATURE_2612_16 / D18: the stored column says IN_STOCK, but every channel is sold out. */
+    @Test
+    void testReleaseAcceptsMasterWhoseChannelsAreAllSoldOut() {
+        MasterProduct master = master(1L, MasterStockMode.ALWAYS_STOCKED);
+        givenMaster(master);
+        given(masterStockStateReader.states(List.of(1L))).willReturn(Map.of(1L, MasterStockState.SOLD_OUT));
+        givenOptions(option(100L, null));
+        givenListings(master, Map.of(5L, List.of(channel(50L, true, 0), channel(51L, true, 0))));
+
+        service.release(List.of(1L), false);
+
+        Map<Long, Integer> channels = savedChannels();
+        assertThat(channels).containsOnlyKeys(50L, 51L);
+        assertThat(channels.get(50L)).isNull();
+        assertThat(channels.get(51L)).isNull();
+    }
+
     @Test
     void testReleaseActualClearsMasterPauseKeepsChannelPause() {
         MasterProduct master = soldOutMaster(7L, MasterStockMode.ACTUAL);
@@ -278,8 +298,8 @@ class MasterStockServiceImplTest {
     void testReleaseRejectsWholeRequestWhenOneMasterIsNoLongerSoldOut() {
         given(masterProductRepository.findScopedByIdIn(List.of(1L, 2L))).willReturn(List.of(
                 soldOutMaster(1L, MasterStockMode.ALWAYS_STOCKED), soldOutMaster(2L, MasterStockMode.ALWAYS_STOCKED)));
-        given(masterProductRepository.findStockStatesByIdIn(List.of(1L, 2L))).willReturn(List.of(
-                new Object[] {1L, MasterStockState.SOLD_OUT}, new Object[] {2L, MasterStockState.PARTIAL}));
+        given(masterStockStateReader.states(List.of(1L, 2L)))
+                .willReturn(Map.of(1L, MasterStockState.SOLD_OUT, 2L, MasterStockState.PARTIAL));
         givenOptions(option(100L, 0));
 
         assertThatThrownBy(() -> service.release(List.of(1L, 2L), false))
@@ -502,8 +522,8 @@ class MasterStockServiceImplTest {
         given(masterProductRepository.findScopedByIdIn(List.of(8L, 9L))).willReturn(List.of(master9, master8));
         given(componentRepository.findWithProductByMasterProductIdIn(List.of(8L, 9L))).willReturn(List.of(
                 component(master8, shared), component(master8, product(20L, false, false)), component(master9, shared)));
-        given(masterProductRepository.findStockStatesByIdIn(List.of(8L, 9L))).willReturn(List.of(
-                new Object[] {8L, MasterStockState.IN_STOCK}, new Object[] {9L, MasterStockState.SOLD_OUT}));
+        given(masterStockStateReader.states(List.of(8L, 9L)))
+                .willReturn(Map.of(8L, MasterStockState.IN_STOCK, 9L, MasterStockState.SOLD_OUT));
 
         SoldOutPreviewResponse response = service.soldOutPreview(List.of(7L));
 

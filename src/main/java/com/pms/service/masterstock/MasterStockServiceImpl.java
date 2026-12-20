@@ -72,6 +72,7 @@ public class MasterStockServiceImpl implements MasterStockService {
     private final MasterStockRecalculator masterStockRecalculator;
     private final SalePauseWriter salePauseWriter;
     private final ProductStockReader productStockReader;
+    private final MasterStockStateReader masterStockStateReader;
     private final ChannelStockPushService channelStockPushService;
     private final TransactionTemplate transactionTemplate;
 
@@ -154,7 +155,7 @@ public class MasterStockServiceImpl implements MasterStockService {
                     .forEach(component -> sharedByMaster
                             .computeIfAbsent(component.getMasterProduct().getId(), id -> new TreeSet<>())
                             .add(component.getProduct().getId()));
-            Map<Long, String> states = stockStates(relatedIds);
+            Map<Long, MasterStockState> states = masterStockStateReader.states(relatedIds);
             for (Long id : relatedIds) {
                 MasterProduct master = relatedMasters.get(id);
                 if (master == null) {
@@ -163,8 +164,10 @@ public class MasterStockServiceImpl implements MasterStockService {
                 List<String> names = sharedByMaster.getOrDefault(id, Set.of()).stream()
                         .map(productId -> actualProducts.get(productId).getProductName())
                         .toList();
+                MasterStockState state = states.get(id);
                 related.add(new RelatedMasterLine(id, master.getName(),
-                        master.getStockMode() == null ? null : master.getStockMode().name(), names, states.get(id)));
+                        master.getStockMode() == null ? null : master.getStockMode().name(), names,
+                        state == null ? null : state.name()));
             }
         }
         return new SoldOutPreviewResponse(warnings, related);
@@ -355,10 +358,13 @@ public class MasterStockServiceImpl implements MasterStockService {
         return masters;
     }
 
-    /** D20 · R6: every master must still be SOLD_OUT in the DB (scalar read after the lock) — else nothing is saved. */
+    /**
+     * D20 · R6: every master must still be SOLD_OUT (computed state, read after the lock — FEATURE_2612_16 / D18) —
+     * else nothing is saved.
+     */
     private void requireMasterSoldOut(Collection<Long> ids) {
-        List<Object[]> rows = masterProductRepository.findStockStatesByIdIn(ids);
-        if (rows.size() < ids.size() || rows.stream().anyMatch(row -> row[1] != MasterStockState.SOLD_OUT)) {
+        Map<Long, MasterStockState> states = masterStockStateReader.states(ids);
+        if (ids.stream().anyMatch(id -> states.get(id) != MasterStockState.SOLD_OUT)) {
             throw new MasterStockStateChangedException();
         }
     }
@@ -390,15 +396,6 @@ public class MasterStockServiceImpl implements MasterStockService {
         return productListingRepository.findScopedById(listingId)
                 .filter(found -> found.getMasterProduct() != null && masterId.equals(found.getMasterProduct().getId()))
                 .orElseThrow(() -> new ResourceNotFoundException("ProductListing", listingId));
-    }
-
-    /** Scalar read of the sold-out state (FEATURE_2612_04 — the managed entity may be stale); no row or null = null. */
-    private Map<Long, String> stockStates(Collection<Long> ids) {
-        Map<Long, String> states = new HashMap<>();
-        for (Object[] row : masterProductRepository.findStockStatesByIdIn(ids)) {
-            states.put((Long) row[0], row[1] == null ? null : ((MasterStockState) row[1]).name());
-        }
-        return states;
     }
 
     private Map<Long, Map<Long, Map<Long, Integer>>> snapshots(List<MasterProduct> masters) {

@@ -36,6 +36,17 @@ public interface ProductListingOptionRepository extends JpaRepository<ProductLis
     List<Integer> findActiveStocksByListingId(@Param("listingId") Long listingId);
 
     /**
+     * The options of the given masters that count for the sold-out state (FEATURE_2612_16 / D7): active, on a listing
+     * that is not DRAFT. Listing, seller and master option come along; listing id order, then option id order.
+     */
+    @Query("select o from ProductListingOption o join fetch o.productListing l join fetch l.seller "
+            + "left join fetch o.masterProductOption "
+            + "where l.masterProduct.id in :masterIds and o.active = true "
+            + "and l.status <> com.pms.domain.ListingStatus.DRAFT "
+            + "order by l.id asc, o.id asc")
+    List<ProductListingOption> findCountedByMasterIdIn(@Param("masterIds") Collection<Long> masterIds);
+
+    /**
      * Batch-fetch options for several listings at once (coverage matrix selling-price lookup, N+1 guard).
      *
      * @param productListingIds IDs of the parent ProductListings

@@ -68,12 +68,15 @@ public class MasterProductResponse {
             example = "0")
     private int shortageUnits;
 
-    @Schema(description = "FEATURE_2612_13 / D73: stored sold-out state (IN_STOCK | PARTIAL | SOLD_OUT)",
+    @Schema(description = "FEATURE_2612_16 / D9: sold-out state computed from the stored column and the channel options (IN_STOCK | PARTIAL | SOLD_OUT)",
             example = "IN_STOCK", nullable = true)
     private String stockState;
 
     @Schema(description = "FEATURE_2612_12 / D30: marketplace account ids with a succeeded seller cancel the order sync has not read yet (single fetch only; null on the list and save responses)", nullable = true)
     private List<Long> cancelRequestedAccountIds;
+
+    @Schema(description = "FEATURE_2612_16 / D6: channels with at least one sold-out option (list only, PARTIAL masters; empty for the other states; null on the single fetch and save responses)", nullable = true)
+    private List<SoldOutChannelLine> soldOutChannels;
 
     @Getter
     @NoArgsConstructor
