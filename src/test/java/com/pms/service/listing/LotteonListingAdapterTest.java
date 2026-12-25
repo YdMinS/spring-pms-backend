@@ -505,4 +505,10 @@ class LotteonListingAdapterTest {
         assertThat(first.path("stkQty").asInt()).isEqualTo(0);
         assertThat(first.has("lrtrNo")).isFalse();
     }
+
+    /** FEATURE_2612_18 / D14: an update carries no tags. */
+    @Test
+    void sendsTagsOnUpdate_isFalse() {
+        assertThat(adapter.sendsTagsOnUpdate()).isFalse();
+    }
 }

@@ -267,6 +267,40 @@ class ListingAssetControllerTest extends BaseIntegrationTest {
                 .andExpect(jsonPath("$.data.thumbnailUrl").value("thumbnails/generated.jpg"));
     }
 
+    /** FEATURE_2612_18 / D4: a cell without channel tags still reports the master tags it sends. */
+    @Test
+    void getGenerated_masterTagsOnly_returnsThemAsSentTags() throws Exception {
+        mockMvc.perform(patch("/api/admin/master-products/" + masterId + "/tags")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType("application/json")
+                        .content("{\"tags\":[\"여름\",\"샌들\"]}"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get(PATH + "/" + listingId + "/generated")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.tags.length()").value(0))
+                .andExpect(jsonPath("$.data.masterTags[0]").value("여름"))
+                .andExpect(jsonPath("$.data.masterTags[1]").value("샌들"))
+                .andExpect(jsonPath("$.data.sentTags.length()").value(2))
+                .andExpect(jsonPath("$.data.cutTags.length()").value(0))
+                .andExpect(jsonPath("$.data.tagLimit").value(20))
+                .andExpect(jsonPath("$.data.tagsLockedOnMarket").value(false));
+    }
+
+    @Test
+    void getGenerated_noToken_returns401() throws Exception {
+        mockMvc.perform(get(PATH + "/" + listingId + "/generated"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void getGenerated_userToken_returns403() throws Exception {
+        mockMvc.perform(get(PATH + "/" + listingId + "/generated")
+                        .header("Authorization", "Bearer " + userToken))
+                .andExpect(status().isForbidden());
+    }
+
     // ---- resolved detail template (29): authority + shape + 404 ----
 
     @Test

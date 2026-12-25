@@ -29,6 +29,7 @@ import com.pms.repository.ProductListingRepository;
 import com.pms.service.collage.CollageThumbnailRenderer;
 import com.pms.service.collage.ThumbnailCollageResolver;
 import com.pms.service.listing.CellBomResolver;
+import com.pms.service.listing.ListingChannel;
 import com.pms.service.listing.ListingChannelResolver;
 import com.pms.service.price.PriceHistoryRecorder;
 import com.pms.service.listing.ListingStockPolicy;
@@ -763,6 +764,11 @@ public class ListingAssetServiceImpl implements ListingAssetService {
                         .auctionPriceSource(o.getAuctionPriceSource() != null ? o.getAuctionPriceSource().name() : null)
                         .build())
                 .toList();
+        // Empty when the platform has no adapter yet.
+        Optional<ListingChannel> channel = listingChannelResolver.resolveOptional(cell.getPlatform());
+        // FEATURE_2612_18 / D4: the tags behind the market's limit are shown as dropped.
+        List<String> mergedTags = tagMergeService.mergeTags(cell);
+        int tagLimit = tagMergeService.tagLimit(cell.getPlatform());
         return GeneratedProductResponse.builder()
                 .productListingId(cell.getId())
                 .thumbnailUrl(data != null ? data.getThumbnailUrl() : null)
@@ -771,13 +777,18 @@ public class ListingAssetServiceImpl implements ListingAssetService {
                 .thumbnailSource(data != null ? data.getThumbnailSource() : null)
                 .fieldValues(cell.getFieldValues() != null ? cell.getFieldValues() : Map.of())
                 .tags(cell.getTags() != null ? cell.getTags() : List.of())
+                .masterTags(tagMergeService.masterTags(cell))
+                .sentTags(tagMergeService.resolveTags(cell))
+                .cutTags(mergedTags.stream().skip(tagLimit).toList())
+                .tagLimit(tagLimit)
+                // FEATURE_2612_18 / D14: on the market already, and the market takes no tags on an update.
+                .tagsLockedOnMarket(StringUtils.hasText(cell.getPlatformProductId())
+                        && channel.map(c -> !c.sendsTagsOnUpdate()).orElse(false))
                 .shippingOverride(cell.getShippingOverride() != null ? cell.getShippingOverride() : Map.of())
                 // 2609_20/D12: the cell's own pin (null = inherited); the resolved template is GET /detail-template.
                 .detailTemplateId(cell.getDetailTemplate() != null ? cell.getDetailTemplate().getId() : null)
                 // 77: channel-owned judgement; an unsupported platform yields null (= the UI does not guard).
-                .shippingReady(listingChannelResolver.resolveOptional(cell.getPlatform())
-                        .map(channel -> channel.isShippingReady(cell))
-                        .orElse(null))
+                .shippingReady(channel.map(c -> c.isShippingReady(cell)).orElse(null))
                 .optionPrices(optionPrices)
                 .build();
     }
