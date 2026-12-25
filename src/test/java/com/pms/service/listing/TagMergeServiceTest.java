@@ -93,4 +93,31 @@ class TagMergeServiceTest {
     void dedup_순서유지_중복제거() {
         assertThat(service.dedup(List.of("a", "b", "a", "c"))).containsExactly("a", "b", "c");
     }
+
+    // ---- merged list before the limit · limit · master tags (FEATURE_2612_18 / D4) ----
+
+    @Test
+    void mergeTags_beyondLimit_isNotCut() {
+        ProductListing cell = cell(Platform.LOTTEON, List.of("a"), List.of("b", "c", "d", "e", "f", "g"));
+
+        assertThat(service.mergeTags(cell)).containsExactly("a", "b", "c", "d", "e", "f", "g");
+        assertThat(service.resolveTags(cell)).containsExactly("a", "b", "c", "d", "e");
+    }
+
+    @Test
+    void tagLimit_perPlatform() {
+        assertThat(service.tagLimit(Platform.COUPANG)).isEqualTo(20);
+        assertThat(service.tagLimit(Platform.LOTTEON)).isEqualTo(5);
+        assertThat(service.tagLimit(Platform.ELEVENST)).isZero();
+        assertThat(service.tagLimit(Platform.ESM)).isZero();
+        assertThat(service.tagLimit(Platform.NAVER)).isEqualTo(20);
+    }
+
+    @Test
+    void masterTags_dedups_andIsEmptyForMarketTags() {
+        ProductListing cell = cell(Platform.COUPANG, List.of("a"), List.of("b", "b", "c"));
+
+        assertThat(service.masterTags(cell)).containsExactly("b", "c");
+        assertThat(service.masterTags(cell.toBuilder().usesMarketTags(true).build())).isEmpty();
+    }
 }

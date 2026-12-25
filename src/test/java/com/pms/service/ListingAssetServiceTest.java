@@ -26,6 +26,7 @@ import com.pms.service.collage.CollageLayouts;
 import com.pms.service.collage.CollageThumbnailRenderer;
 import com.pms.service.collage.ThumbnailCollageResolver;
 import com.pms.service.listing.CellBomResolver;
+import com.pms.service.listing.ListingChannel;
 import com.pms.repository.ProductListingRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -49,6 +50,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -80,6 +83,7 @@ class ListingAssetServiceTest {
     @Mock private ImageValidator imageValidator;
     @Mock private PriceCalculator priceCalculator;
     @Mock private DetailContentGenerator detailContentGenerator;
+    @Mock private com.pms.service.listing.TagMergeService tagMergeService;
     @Mock private com.pms.service.listing.ListingChannelResolver listingChannelResolver;
     // FEATURE_2610_21: default mock → Optional.empty() = no collage, the single-photo path below.
     @Mock private ThumbnailCollageResolver thumbnailCollageResolver;
@@ -1059,5 +1063,62 @@ class ListingAssetServiceTest {
         verify(imageStorageService).uploadBytes(eq(new byte[]{5}), anyString(), anyString(), eq("image/jpeg"));
         assertThat(data.getThumbnailUrl()).isEqualTo("thumbnails/collage.jpg");
         assertThat(data.getTemplateId()).isEqualTo(3L);
+    }
+
+    // ---- tags the market gets (FEATURE_2612_18 / D4 · D14) ----
+
+    private ProductListing tagCell(Platform platform, String platformProductId) {
+        ProductListing cell = ProductListing.builder().id(CELL_ID).platform(platform)
+                .platformProductId(platformProductId).name("셀").build();
+        given(productListingRepository.findScopedById(CELL_ID)).willReturn(Optional.of(cell));
+        given(productListingOptionRepository.findByProductListingId(CELL_ID)).willReturn(List.of());
+        given(generatedProductDataRepository.findByProductListingId(CELL_ID)).willReturn(Optional.empty());
+        return cell;
+    }
+
+    @Test
+    void getGenerated_splitsSentAndCutTags() {
+        ProductListing cell = tagCell(Platform.COUPANG, null);
+        given(listingChannelResolver.resolveOptional(Platform.COUPANG)).willReturn(Optional.empty());
+        given(tagMergeService.masterTags(cell)).willReturn(List.of("b", "c"));
+        given(tagMergeService.mergeTags(cell)).willReturn(List.of("a", "b", "c"));
+        given(tagMergeService.resolveTags(cell)).willReturn(List.of("a", "b"));
+        given(tagMergeService.tagLimit(Platform.COUPANG)).willReturn(2);
+
+        GeneratedProductResponse response = service.getGenerated(CELL_ID);
+
+        assertThat(response.getMasterTags()).containsExactly("b", "c");
+        assertThat(response.getSentTags()).containsExactly("a", "b");
+        assertThat(response.getCutTags()).containsExactly("c");
+        assertThat(response.getTagLimit()).isEqualTo(2);
+        assertThat(response.isTagsLockedOnMarket()).isFalse();
+    }
+
+    @Test
+    void getGenerated_onMarketWithoutTagsOnUpdate_isLocked() {
+        tagCell(Platform.LOTTEON, "LO555");
+        ListingChannel channel = mock(ListingChannel.class);
+        given(channel.sendsTagsOnUpdate()).willReturn(false);
+        given(listingChannelResolver.resolveOptional(Platform.LOTTEON)).willReturn(Optional.of(channel));
+
+        assertThat(service.getGenerated(CELL_ID).isTagsLockedOnMarket()).isTrue();
+    }
+
+    @Test
+    void getGenerated_notOnMarket_isNotLocked() {
+        tagCell(Platform.LOTTEON, null);
+        ListingChannel channel = mock(ListingChannel.class);
+        lenient().when(channel.sendsTagsOnUpdate()).thenReturn(false);
+        given(listingChannelResolver.resolveOptional(Platform.LOTTEON)).willReturn(Optional.of(channel));
+
+        assertThat(service.getGenerated(CELL_ID).isTagsLockedOnMarket()).isFalse();
+    }
+
+    @Test
+    void getGenerated_onMarketWithoutAdapter_isNotLocked() {
+        tagCell(Platform.NAVER, "N1");
+        given(listingChannelResolver.resolveOptional(Platform.NAVER)).willReturn(Optional.empty());
+
+        assertThat(service.getGenerated(CELL_ID).isTagsLockedOnMarket()).isFalse();
     }
 }
