@@ -1,5 +1,6 @@
 package com.pms.service.listing;
 
+import com.pms.domain.Platform;
 import com.pms.domain.ProductListing;
 
 import java.util.List;
@@ -20,6 +21,21 @@ public interface TagMergeService {
      * and truncate to the platform cap. Null tag sets are treated as empty.
      */
     List<String> resolveTags(ProductListing cell);
+
+    /**
+     * The merged list before the platform cap is applied: channel tags first, then {@link #masterTags} appended
+     * without duplicates (FEATURE_2612_18 / D4). {@link #resolveTags} is this list cut to {@link #tagLimit}.
+     */
+    List<String> mergeTags(ProductListing cell);
+
+    /**
+     * The master tags that apply to the cell, de-duplicated (FEATURE_2612_18 / D4). Empty when the cell has no master
+     * or its tags use the market values.
+     */
+    List<String> masterTags(ProductListing cell);
+
+    /** How many tags the platform takes; 0 = the market takes no search tags (FEATURE_2612_18 / D4). */
+    int tagLimit(Platform platform);
 
     /** Order-preserving de-duplication that drops null/blank entries (a set is deduped internally only). */
     List<String> dedup(List<String> tags);

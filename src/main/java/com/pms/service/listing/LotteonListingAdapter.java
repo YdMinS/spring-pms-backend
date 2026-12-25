@@ -360,6 +360,12 @@ public class LotteonListingAdapter implements ListingChannel {
         return EnumSet.allOf(ListingMarketValueGroup.class);
     }
 
+    /** FEATURE_2612_18 / D14: the LotteON update API has no {@code scKwdLst} field, so an update carries no tags. */
+    @Override
+    public boolean sendsTagsOnUpdate() {
+        return false;
+    }
+
     /** D51 · D52 · D53 · D58 · D63: one 94 call → the shared product read shape. */
     @Override
     public ImportedProduct fetchProduct(String platformProductId, MarketplaceAccount acct) {

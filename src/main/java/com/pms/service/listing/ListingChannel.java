@@ -159,6 +159,14 @@ public interface ListingChannel {
     }
 
     /**
+     * FEATURE_2612_18 / D14: false = this market takes the search tags on the first registration only and an update
+     * does not carry them. true (default) = every update sends the tags again.
+     */
+    default boolean sendsTagsOnUpdate() {
+        return true;
+    }
+
+    /**
      * FEATURE_2611_27 / D29 · R2: the groups this market sends from the channel cell's own values. Only a group listed
      * here whose read carries a value turns the cell's 「마켓 값 사용」 flag on, on an import or a market read. Default =
      * none (every group follows the master).

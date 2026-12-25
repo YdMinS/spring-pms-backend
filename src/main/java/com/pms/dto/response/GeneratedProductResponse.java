@@ -30,6 +30,16 @@ public class GeneratedProductResponse {
     private Map<String, String> fieldValues;
     /** This cell's channel raw tags (33); null → empty list. */
     private List<String> tags;
+    /** De-duplicated master tags; empty without a master or when the cell uses the market's tags (FEATURE_2612_18 / D4). */
+    private List<String> masterTags;
+    /** Tags to send to the market = the merged list cut to {@code tagLimit} (FEATURE_2612_18 / D4). */
+    private List<String> sentTags;
+    /** Merged tags dropped by {@code tagLimit}, in order; empty when none is dropped (FEATURE_2612_18 / D4). */
+    private List<String> cutTags;
+    /** How many tags this market takes; 0 = it takes no search tags (FEATURE_2612_18 / D4). */
+    private int tagLimit;
+    /** true = already on the market and the market takes no tags on an update (FEATURE_2612_18 / D14). */
+    private boolean tagsLockedOnMarket;
     /** This cell's channel-level shipping overrides (75); null → empty map. */
     private Map<String, String> shippingOverride;
     /**

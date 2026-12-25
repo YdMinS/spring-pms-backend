@@ -24,19 +24,34 @@ public class TagMergeServiceImpl implements TagMergeService {
 
     @Override
     public List<String> resolveTags(ProductListing cell) {
+        List<String> merged = mergeTags(cell);
+        int limit = tagLimit(cell.getPlatform());
+        return merged.size() > limit ? new ArrayList<>(merged.subList(0, limit)) : merged;
+    }
+
+    @Override
+    public List<String> mergeTags(ProductListing cell) {
         // Channel tags first (order preserved), then master tags appended without duplicates.
         List<String> merged = new ArrayList<>(dedup(cell.getTags()));
-        // FEATURE_2611_27 / D19: a cell whose tags use the market values sends the market's own tags only.
-        List<String> masterTags = cell.getMasterProduct() != null && !cell.isUsesMarketTags()
-                ? dedup(cell.getMasterProduct().getTags())
-                : List.of();
-        for (String tag : masterTags) {
+        for (String tag : masterTags(cell)) {
             if (!merged.contains(tag)) {
                 merged.add(tag);
             }
         }
-        int cap = cap(cell.getPlatform());
-        return merged.size() > cap ? new ArrayList<>(merged.subList(0, cap)) : merged;
+        return merged;
+    }
+
+    @Override
+    public List<String> masterTags(ProductListing cell) {
+        // FEATURE_2611_27 / D19: a cell whose tags use the market values sends the market's own tags only.
+        return cell.getMasterProduct() != null && !cell.isUsesMarketTags()
+                ? dedup(cell.getMasterProduct().getTags())
+                : List.of();
+    }
+
+    @Override
+    public int tagLimit(Platform platform) {
+        return TagLimits.BY_PLATFORM.getOrDefault(platform, TagLimits.DEFAULT);
     }
 
     @Override
@@ -66,9 +81,5 @@ public class TagMergeServiceImpl implements TagMergeService {
                     .tags(merged)
                     .build());
         }
-    }
-
-    private int cap(Platform platform) {
-        return TagLimits.BY_PLATFORM.getOrDefault(platform, TagLimits.DEFAULT);
     }
 }
