@@ -4,21 +4,29 @@ import com.pms.common.BaseIntegrationTest;
 import com.pms.domain.InquiryStatus;
 import com.pms.domain.InquiryType;
 import com.pms.dto.response.CustomerInquiryResponse;
+import com.pms.dto.response.InquiryAttachmentResponse;
 import com.pms.dto.response.InquirySyncResponse;
 import com.pms.dto.response.InquiryTypeCatalogResponse;
+import com.pms.exception.BusinessException;
 import com.pms.exception.ResourceNotFoundException;
+import com.pms.service.inquiry.InquiryAttachmentFile;
 import com.pms.service.inquiry.InquiryQueryService;
 import com.pms.service.inquiry.InquirySyncService;
+import com.pms.service.inquiry.LotteonInquiryAttachmentService;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.http.HttpStatus;
 
 import java.time.LocalDateTime;
 import java.util.List;
 
+import static org.hamcrest.Matchers.containsString;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -35,6 +43,7 @@ class CustomerInquiryControllerTest extends BaseIntegrationTest {
 
     @MockBean private InquiryQueryService inquiryQueryService;
     @MockBean private InquirySyncService inquirySyncService;
+    @MockBean private LotteonInquiryAttachmentService lotteonInquiryAttachmentService;
 
     @Test
     void getInquiries_returnsList_withUserToken() throws Exception {
@@ -132,10 +141,59 @@ class CustomerInquiryControllerTest extends BaseIntegrationTest {
                 .andExpect(status().isUnauthorized());
     }
 
+    @Test
+    void attachmentFile_returnsTheBytes_asUser() throws Exception {
+        byte[] png = {(byte) 0x89, 0x50, 0x4E, 0x47, 0x01};
+        given(lotteonInquiryAttachmentService.getFile(1L, 5L))
+                .willReturn(new InquiryAttachmentFile(png, "image/png", "첨부 1.png"));
+
+        mockMvc.perform(get("/api/inquiries/1/attachments/5/file")
+                        .header("Authorization", "Bearer " + userToken)
+                        .header("Origin", "http://localhost:3000"))
+                .andExpect(status().isOk())
+                .andExpect(content().contentType("image/png"))
+                .andExpect(content().bytes(png))
+                .andExpect(header().string("Content-Disposition",
+                        containsString("filename*=UTF-8''%EC%B2%A8%EB%B6%80%201.png")))
+                .andExpect(header().string("Access-Control-Expose-Headers", "Content-Disposition"));
+    }
+
+    @Test
+    void attachmentFile_removedCopy_returns410() throws Exception {
+        given(lotteonInquiryAttachmentService.getFile(1L, 5L))
+                .willThrow(new BusinessException("지운 첨부입니다", HttpStatus.GONE));
+
+        mockMvc.perform(get("/api/inquiries/1/attachments/5/file").header("Authorization", "Bearer " + userToken))
+                .andExpect(status().isGone())
+                .andExpect(jsonPath("$.message").value("지운 첨부입니다"));
+    }
+
+    @Test
+    void retryAttachment_returnsTheAttachment_asUser() throws Exception {
+        given(lotteonInquiryAttachmentService.retry(1L, 5L))
+                .willReturn(new InquiryAttachmentResponse(5L, 1, true, true, null, false));
+
+        mockMvc.perform(post("/api/inquiries/1/attachments/5/retry").header("Authorization", "Bearer " + userToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(5))
+                .andExpect(jsonPath("$.data.seq").value(1))
+                .andExpect(jsonPath("$.data.stored").value(true))
+                .andExpect(jsonPath("$.data.image").value(true))
+                .andExpect(jsonPath("$.data.retryable").value(false));
+    }
+
+    @Test
+    void attachmentEndpoints_noToken_return401() throws Exception {
+        mockMvc.perform(get("/api/inquiries/1/attachments/5/file"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(post("/api/inquiries/1/attachments/5/retry"))
+                .andExpect(status().isUnauthorized());
+    }
+
     private CustomerInquiryResponse sample() {
         return new CustomerInquiryResponse(1L, "COUPANG", 7L, "쿠팡-메인", 5L, "테스트셀러",
                 InquiryType.PRODUCT_QNA, InquiryStatus.UNANSWERED, "NOANSWER",
                 "I-1", null, "V-1", "P-1", null, null, "양말", "재입고 문의", null,
-                LocalDateTime.of(2026, 9, 1, 10, 0), null, false, null, null, null, null);
+                LocalDateTime.of(2026, 9, 1, 10, 0), null, false, null, null, null, null, null);
     }
 }

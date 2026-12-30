@@ -8,15 +8,25 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.ClientHttpResponse;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 /**
- * The single client for the LotteON Open API (FEATURE_2610_24 / D35). Every call carries the seller's own key as a
- * bearer token and a JSON body; the parsed response is returned.
+ * The single client for the LotteON Open API (FEATURE_2610_24 / D35).
+ * Every call carries the seller's own key as a bearer token. The JSON calls return the parsed response;
+ * {@link #downloadFile} returns the bytes of a customer inquiry attachment (FEATURE_2612_19 / D16).
  *
  * <p><b>Rules</b></p>
  * <ul>
@@ -26,6 +36,8 @@ import java.io.IOException;
  *       502 whose message is LotteON's own text ({@link #messageOf}) — except {@value #NO_DATA} through
  *       {@link #postList}, which is an empty answer (D66 · R28). Per-line results ({@code data[].resultCode})
  *       are the caller's to read ({@link #lineFailure}).</li>
+ *   <li>FEATURE_2612_19 — {@link #downloadFile} does not follow the 502 rule above: its failures are
+ *       {@link LotteonFileException} (the outbound stop is still the 503).</li>
  * </ul>
  *
  * <p>❌ Do not call the LotteON API from anywhere else, and never put a LotteON key getter on
@@ -42,6 +54,15 @@ public class LotteonApiClient {
      * an empty answer for {@link #postList}, still a failure for {@link #post}.
      */
     static final String NO_DATA = "3000";
+
+    /** FEATURE_2612_19 / D20: the largest attachment {@link #downloadFile} returns (20MB). */
+    static final int MAX_FILE_BYTES = 20_971_520;
+
+    /**
+     * FEATURE_2612_19 / D27: the longest {@link #downloadFile} reads one response body. The shared read timeout ends
+     * when the headers arrive, so without this a body that stalls would hold the sync thread forever.
+     */
+    static final Duration FILE_BODY_TIMEOUT = Duration.ofSeconds(60);
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -83,6 +104,128 @@ public class LotteonApiClient {
     /** [205] on the category host — its answer has no {@code returnCode} ({@code itemList} only). */
     public JsonNode getCategory(String pathAndQuery, String apiKey) {
         return execute(HttpMethod.GET, properties.getCategoryBaseUrl() + pathAndQuery, null, apiKey, false);
+    }
+
+    /**
+     * FEATURE_2612_19 / D16 · D19 ~ D21: the bytes of one customer inquiry attachment. The key goes only to an
+     * {@code https} address on the {@code oklyx.lotteon.base-url} host, and a redirect is not followed (the shared
+     * request factory never follows one).
+     *
+     * @param url {@code atflOpenApiUrl} exactly as LotteON sent it
+     * @throws LotteonFileException when no file came back — its message is LotteON's own text or null
+     */
+    public byte[] downloadFile(String url, String apiKey) {
+        return downloadFile(url, apiKey, FILE_BODY_TIMEOUT);
+    }
+
+    /** Package-private so that a test can shorten the body time limit. */
+    byte[] downloadFile(String url, String apiKey, Duration bodyTimeout) {
+        if (!properties.isOutboundEnabled()) {
+            throw new BusinessException(OUTBOUND_DISABLED_MESSAGE, HttpStatus.SERVICE_UNAVAILABLE);
+        }
+        // A URI, not a String: a String goes through template encoding, which changes the value.
+        URI uri = lotteonFileUri(url);
+        try {
+            return restClient.get().uri(uri)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey)
+                    .header(HttpHeaders.ACCEPT, "*/*")
+                    .header(HttpHeaders.ACCEPT_LANGUAGE, "ko")
+                    .header("X-Timezone", "GMT+09:00")
+                    .exchange((request, response) -> readFile(response, bodyTimeout));
+        } catch (ResourceAccessException e) {
+            throw new LotteonFileException(LotteonFileException.Reason.STOP_ROUND, null);
+        }
+    }
+
+    /** D21: the key must not leave for any other server. */
+    private URI lotteonFileUri(String url) {
+        try {
+            URI uri = new URI(url == null ? "" : url);
+            String lotteonHost = URI.create(properties.getBaseUrl()).getHost();
+            if ("https".equalsIgnoreCase(uri.getScheme()) && uri.getHost() != null
+                    && uri.getHost().equalsIgnoreCase(lotteonHost)) {
+                return uri;
+            }
+        } catch (URISyntaxException e) {
+            // Unreadable address: rejected below, without the address in the message.
+        }
+        throw new LotteonFileException(LotteonFileException.Reason.REJECTED, null);
+    }
+
+    private static byte[] readFile(ClientHttpResponse response, Duration bodyTimeout) throws IOException {
+        InputStream body = response.getBody();
+        byte[] content = readBody(body, bodyTimeout);
+        boolean tooLarge = content.length > MAX_FILE_BYTES;
+        if (tooLarge) {
+            // Closed here because closing the response would first read the rest of the body to its end.
+            body.close();
+        }
+        int status = response.getStatusCode().value();
+        if (status == 401 || status == 403 || status == 429) {
+            throw new LotteonFileException(LotteonFileException.Reason.STOP_ROUND, lotteonText(parse(content)));
+        }
+        if (!response.getStatusCode().is2xxSuccessful()) {
+            throw new LotteonFileException(LotteonFileException.Reason.REJECTED, lotteonText(parse(content)));
+        }
+        if (tooLarge) {
+            throw new LotteonFileException(LotteonFileException.Reason.TOO_LARGE, null);
+        }
+        if (content.length == 0) {
+            throw new LotteonFileException(LotteonFileException.Reason.REJECTED, null);
+        }
+        // D19: a result code means an error answer, whatever its value and whatever the Content-Type says.
+        JsonNode node = parse(content);
+        if (node.isObject() && (node.has("returnCode") || node.has("rsltCd"))) {
+            throw new LotteonFileException(LotteonFileException.Reason.REJECTED, lotteonText(node));
+        }
+        return content;
+    }
+
+    /**
+     * Reads up to one byte over {@link #MAX_FILE_BYTES}. At the time limit the body is closed from the timer thread,
+     * which ends the blocked read; whatever was read by then is dropped, so a partial file is never returned.
+     */
+    private static byte[] readBody(InputStream body, Duration bodyTimeout) throws IOException {
+        CompletableFuture<Void> reading = new CompletableFuture<>();
+        reading.orTimeout(bodyTimeout.toMillis(), TimeUnit.MILLISECONDS).whenComplete((done, timeout) -> {
+            if (timeout != null) {
+                closeQuietly(body);
+            }
+        });
+        byte[] content;
+        boolean timedOut;
+        try {
+            content = body.readNBytes(MAX_FILE_BYTES + 1);
+        } finally {
+            // Also cancels the timer. False when the time limit was reached first.
+            timedOut = !reading.complete(null);
+        }
+        if (timedOut) {
+            throw new LotteonFileException(LotteonFileException.Reason.STOP_ROUND, null);
+        }
+        return content;
+    }
+
+    private static void closeQuietly(InputStream body) {
+        try {
+            body.close();
+        } catch (IOException e) {
+            // The download already ends as STOP_ROUND.
+        }
+    }
+
+    /** R3: LotteON's own text of a file failure; none → null (no 「롯데ON 응답 오류」 fallback, unlike messageOf). */
+    private static String lotteonText(JsonNode node) {
+        if (!node.isObject()) {
+            return null;
+        }
+        for (String field : List.of("rsltMsg", "rslt", "message")) {
+            String text = LotteonOrderRows.text(node, field);
+            if (text != null) {
+                return text;
+            }
+        }
+        return null;
     }
 
     private JsonNode execute(HttpMethod method, String url, Object body, String apiKey, boolean checkReturnCode) {
@@ -134,6 +277,15 @@ public class LotteonApiClient {
             }
         }
         return null;
+    }
+
+    /** Bytes that are not JSON (a real file) → an empty object. */
+    private static JsonNode parse(byte[] raw) {
+        try {
+            return JSON.readTree(raw);
+        } catch (IOException e) {
+            return JSON.createObjectNode();
+        }
     }
 
     private static JsonNode parse(String raw) {
