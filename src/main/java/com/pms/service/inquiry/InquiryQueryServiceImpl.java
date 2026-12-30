@@ -12,6 +12,7 @@ import com.pms.domain.ProductListing;
 import com.pms.domain.Seller;
 import com.pms.dto.response.CustomerInquiryReplyResponse;
 import com.pms.dto.response.CustomerInquiryResponse;
+import com.pms.dto.response.InquiryAttachmentResponse;
 import com.pms.dto.response.InquiryRelatedListingResponse;
 import com.pms.dto.response.InquiryRelatedOrderResponse;
 import com.pms.dto.response.InquiryTypeCatalogResponse;
@@ -61,6 +62,7 @@ public class InquiryQueryServiceImpl implements InquiryQueryService {
     private final MarketplaceAccountRepository marketplaceAccountRepository;
     private final InquiryTypeCatalog inquiryTypeCatalog;
     private final InquiryReplyPolicy inquiryReplyPolicy;
+    private final LotteonInquiryAttachmentService lotteonInquiryAttachmentService;
 
     @Override
     public List<CustomerInquiryResponse> getInquiries(InquiryType type, InquiryStatus status, Long accountId,
@@ -102,7 +104,8 @@ public class InquiryQueryServiceImpl implements InquiryQueryService {
 
         // 답변 가능 여부는 단건에서만 채운다(D5) — 판정은 정책 한 곳이고, 답변 전송 응답도 같은 경로를 탄다.
         ReplyCapability capability = inquiryReplyPolicy.evaluate(inquiry, thread);
-        return toResponse(inquiry, replies, relatedOrder(inquiry), relatedListing(inquiry), capability);
+        return toResponse(inquiry, replies, relatedOrder(inquiry), relatedListing(inquiry), capability,
+                lotteonInquiryAttachmentService.getAttachments(inquiry.getId()));
     }
 
     @Override
@@ -174,14 +177,15 @@ public class InquiryQueryServiceImpl implements InquiryQueryService {
 
     /** 목록 응답 — 스레드·우측 패널은 담지 않는다(PLAN §3). */
     private CustomerInquiryResponse toListResponse(CustomerInquiry inquiry) {
-        return toResponse(inquiry, null, null, null, null);
+        return toResponse(inquiry, null, null, null, null, null);
     }
 
     private CustomerInquiryResponse toResponse(CustomerInquiry inquiry,
                                                List<CustomerInquiryReplyResponse> replies,
                                                InquiryRelatedOrderResponse relatedOrder,
                                                InquiryRelatedListingResponse relatedListing,
-                                               ReplyCapability replyCapability) {
+                                               ReplyCapability replyCapability,
+                                               List<InquiryAttachmentResponse> attachments) {
         MarketplaceAccount account = inquiry.getMarketplaceAccount();
         Seller seller = (account != null) ? account.getSeller() : null;
         return new CustomerInquiryResponse(
@@ -209,7 +213,8 @@ public class InquiryQueryServiceImpl implements InquiryQueryService {
                 replies,
                 relatedOrder,
                 relatedListing,
-                replyCapability);
+                replyCapability,
+                attachments);
     }
 
     private CustomerInquiryReplyResponse toReplyResponse(CustomerInquiryReply reply) {

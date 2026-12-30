@@ -20,6 +20,9 @@ import java.util.List;
  * 목록에서 채우려면 행마다 계정을 들여다봐야 하고 목록에서는 쓰지 않는다. 판정은 서버 한 곳
  * ({@code InquiryReplyPolicy})에만 있고, 클라이언트는 {@code canReply}·{@code reason} 을 렌더만 한다.
  *
+ * <p>{@code attachments} is also filled by the single read only (FEATURE_2612_19 / D22); null in the list, empty when
+ * the inquiry has none.
+ *
  * <p>🔴 구매자 연락처·이메일을 담지 않는다(D13).
  */
 public record CustomerInquiryResponse(
@@ -47,5 +50,6 @@ public record CustomerInquiryResponse(
         List<CustomerInquiryReplyResponse> replies,
         InquiryRelatedOrderResponse relatedOrder,
         InquiryRelatedListingResponse relatedListing,
-        ReplyCapability replyCapability) {
+        ReplyCapability replyCapability,
+        List<InquiryAttachmentResponse> attachments) {
 }

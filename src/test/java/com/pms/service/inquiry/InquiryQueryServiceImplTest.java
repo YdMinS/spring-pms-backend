@@ -10,6 +10,7 @@ import com.pms.domain.OrderStatus;
 import com.pms.domain.Platform;
 import com.pms.domain.Seller;
 import com.pms.dto.response.CustomerInquiryResponse;
+import com.pms.dto.response.InquiryAttachmentResponse;
 import com.pms.exception.ResourceNotFoundException;
 import com.pms.repository.CustomerInquiryReplyRepository;
 import com.pms.repository.CustomerInquiryRepository;
@@ -36,6 +37,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
@@ -53,6 +55,7 @@ class InquiryQueryServiceImplTest {
     @Mock private OrderLineRepository orderLineRepository;
     @Mock private ProductListingOptionRepository productListingOptionRepository;
     @Mock private MarketplaceAccountRepository marketplaceAccountRepository;
+    @Mock private LotteonInquiryAttachmentService lotteonInquiryAttachmentService;
 
     private InquiryQueryServiceImpl service;
 
@@ -66,7 +69,8 @@ class InquiryQueryServiceImplTest {
         // "지원하지 않는 채널" 로 내려오는 것까지 함께 고정된다(04).
         service = new InquiryQueryServiceImpl(customerInquiryRepository, customerInquiryReplyRepository,
                 orderLineRepository, productListingOptionRepository, marketplaceAccountRepository,
-                new InquiryTypeCatalog(), new InquiryReplyPolicy(List.of(), mock(CarrierCodeService.class)));
+                new InquiryTypeCatalog(), new InquiryReplyPolicy(List.of(), mock(CarrierCodeService.class)),
+                lotteonInquiryAttachmentService);
     }
 
     @Test
@@ -145,6 +149,25 @@ class InquiryQueryServiceImplTest {
 
         assertThatThrownBy(() -> service.getInquiry(999L))
                 .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void getInquiry_carriesAttachments_listDoesNot() {
+        CustomerInquiry inquiry = inquiry(null);
+        given(customerInquiryRepository.findWithAccountById(1L)).willReturn(Optional.of(inquiry));
+        given(customerInquiryReplyRepository.findByInquiry_IdOrderByRepliedAtAsc(1L)).willReturn(List.of());
+        given(customerInquiryRepository.search(any(), any(), any(), any(), any(), any(), any()))
+                .willReturn(List.of(inquiry));
+        given(lotteonInquiryAttachmentService.getAttachments(1L))
+                .willReturn(List.of(new InquiryAttachmentResponse(5L, 1, true, true, null, false)));
+
+        CustomerInquiryResponse single = service.getInquiry(1L);
+        List<CustomerInquiryResponse> list = service.getInquiries(null, null, null, null, null, null, null);
+
+        assertThat(single.attachments()).hasSize(1);
+        assertThat(list).hasSize(1);
+        assertThat(list.get(0).attachments()).isNull();
+        verify(lotteonInquiryAttachmentService, times(1)).getAttachments(any());
     }
 
     private OrderLine orderLine(Long id, String itemName, OrderStatus status) {

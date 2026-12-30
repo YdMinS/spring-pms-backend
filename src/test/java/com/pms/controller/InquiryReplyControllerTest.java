@@ -132,6 +132,6 @@ class InquiryReplyControllerTest extends BaseIntegrationTest {
                 List.of(new com.pms.dto.response.CustomerInquiryReplyResponse(101L, "local-abc", null,
                         com.pms.domain.InquiryAuthorRole.SELLER, null, "내일 출고 예정입니다.", null, now)),
                 null, null,
-                new ReplyCapability(false, "이미 답변한 문의입니다.", 1, 1000, true, null));
+                new ReplyCapability(false, "이미 답변한 문의입니다.", 1, 1000, true, null), null);
     }
 }
