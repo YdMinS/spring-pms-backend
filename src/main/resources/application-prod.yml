@@ -68,4 +68,4 @@ oklyx:
   private-file:
     # Private bucket for customer inquiry attachments (FEATURE_2612_19 / D26). A person creates the bucket in AWS first
     # and then writes its name here. ⚠️ Never the public product photo bucket above.
-    bucket: ""
+    bucket: oclyx-private-files-prod
