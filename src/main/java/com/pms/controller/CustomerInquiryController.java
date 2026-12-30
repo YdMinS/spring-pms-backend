@@ -4,12 +4,18 @@ import com.pms.domain.InquiryStatus;
 import com.pms.domain.InquiryType;
 import com.pms.dto.common.ResponseDTO;
 import com.pms.dto.response.CustomerInquiryResponse;
+import com.pms.dto.response.InquiryAttachmentResponse;
 import com.pms.dto.response.InquirySyncResponse;
 import com.pms.dto.response.InquiryTypeCatalogResponse;
+import com.pms.service.inquiry.InquiryAttachmentFile;
 import com.pms.service.inquiry.InquiryQueryService;
 import com.pms.service.inquiry.InquirySyncService;
+import com.pms.service.inquiry.LotteonInquiryAttachmentService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -18,6 +24,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.util.List;
 
@@ -28,6 +35,9 @@ import java.util.List;
  *
  * <p>⚠️ 답변 <b>전송</b>은 여기 붙이지 않는다 — 마켓에 되돌릴 수 없는 쓰기라 경로부터 분리한다
  * ({@code /api/admin/inquiries/…}, 04 범위).
+ *
+ * <p>Also serves the stored copy of an inquiry attachment and its retry (FEATURE_2612_19 / D22 · D28) — both read from
+ * the market or the storage and never write to the market.
  */
 @RestController
 @RequestMapping("/api/inquiries")
@@ -36,6 +46,7 @@ public class CustomerInquiryController {
 
     private final InquiryQueryService inquiryQueryService;
     private final InquirySyncService inquirySyncService;
+    private final LotteonInquiryAttachmentService lotteonInquiryAttachmentService;
 
     /**
      * 문의 목록 조회 (최신 문의일순). 필터는 전부 선택이며 {@code accountId} 와 {@code sellerId} 는
@@ -84,5 +95,29 @@ public class CustomerInquiryController {
     @PostMapping("/sync")
     public ResponseEntity<ResponseDTO<InquirySyncResponse>> sync(@RequestParam Long accountId) {
         return ResponseEntity.ok(ResponseDTO.success(inquirySyncService.sync(accountId)));
+    }
+
+    /**
+     * The stored copy of one attachment as raw bytes, without the envelope. 404 = not this inquiry's attachment or no
+     * copy, 410 = the copy was deleted, 502 = the storage could not be read.
+     */
+    @GetMapping("/{id}/attachments/{attachmentId}/file")
+    public ResponseEntity<byte[]> attachmentFile(@PathVariable Long id, @PathVariable Long attachmentId) {
+        InquiryAttachmentFile file = lotteonInquiryAttachmentService.getFile(id, attachmentId);
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(file.contentType()))
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                        .filename(file.fileName(), StandardCharsets.UTF_8).build().toString())
+                .body(file.content());
+    }
+
+    /**
+     * Fetches an attachment without a copy again. 200 even when the market did not give the file — the reason is in the
+     * answer.
+     */
+    @PostMapping("/{id}/attachments/{attachmentId}/retry")
+    public ResponseEntity<ResponseDTO<InquiryAttachmentResponse>> retryAttachment(@PathVariable Long id,
+                                                                                  @PathVariable Long attachmentId) {
+        return ResponseEntity.ok(ResponseDTO.success(lotteonInquiryAttachmentService.retry(id, attachmentId)));
     }
 }

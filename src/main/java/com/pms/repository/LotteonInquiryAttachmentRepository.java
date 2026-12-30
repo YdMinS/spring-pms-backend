@@ -9,11 +9,16 @@ import org.springframework.data.repository.query.Param;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 
 /** lotteon_inquiry_attachment access (FEATURE_2612_19). {@code @TenantId} filters — add no tenant condition here. */
 public interface LotteonInquiryAttachmentRepository extends JpaRepository<LotteonInquiryAttachment, Long> {
 
     List<LotteonInquiryAttachment> findByCustomerInquiry_IdOrderBySeqAsc(Long inquiryId);
+
+    /** One attachment of that inquiry only, with the sales channel a retry needs outside a transaction (D22 · D28). */
+    @EntityGraph(attributePaths = {"customerInquiry", "customerInquiry.marketplaceAccount"})
+    Optional<LotteonInquiryAttachment> findByIdAndCustomerInquiry_Id(Long id, Long inquiryId);
 
     /**
      * Attachments of one sales channel to fetch now (R6): not stored yet and inquired at or after {@code inquiredFrom}.

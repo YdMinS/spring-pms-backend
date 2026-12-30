@@ -223,7 +223,7 @@ class InquiryReplyServiceImplTest {
                 NOW.minusDays(1), NOW, true, List.of(replyResponse()),
                 new com.pms.dto.response.InquiryRelatedOrderResponse("O-1", NOW.minusDays(2),
                         "홍길동", "홍길동", List.of()),
-                null, capability);
+                null, capability, null);
     }
 
     private com.pms.dto.response.CustomerInquiryReplyResponse replyResponse() {

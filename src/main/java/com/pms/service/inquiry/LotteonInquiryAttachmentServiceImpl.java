@@ -5,6 +5,10 @@ import com.pms.config.LotteonProperties;
 import com.pms.domain.LotteonInquiryAttachment;
 import com.pms.domain.LotteonInquiryAttachmentStatus;
 import com.pms.domain.MarketplaceAccount;
+import com.pms.dto.response.InquiryAttachmentResponse;
+import com.pms.exception.BusinessException;
+import com.pms.exception.PrivateFileNotFoundException;
+import com.pms.exception.ResourceNotFoundException;
 import com.pms.repository.LotteonInquiryAttachmentRepository;
 import com.pms.service.ImageSignature;
 import com.pms.service.PrivateFileStorage;
@@ -15,6 +19,7 @@ import com.pms.service.lotteon.LotteonOrderRows;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
@@ -38,6 +43,12 @@ public class LotteonInquiryAttachmentServiceImpl implements LotteonInquiryAttach
     static final int MAX_FILES_PER_ROUND = 20;
     /** D20. */
     static final String TOO_LARGE_MESSAGE = "첨부파일이 너무 커서 저장할 수 없습니다";
+    /** D12: shown when LotteON gave no reason of its own. */
+    static final String LOAD_FAILED_MESSAGE = "첨부파일을 불러오지 못했습니다";
+    /** D30: the row has a key but the bucket has no such object. */
+    static final String REMOVED_MESSAGE = "지운 첨부입니다";
+    /** D26: retry without a private bucket. */
+    static final String STORAGE_NOT_READY_MESSAGE = "첨부 저장 공간이 아직 준비되지 않았습니다";
     /** R2: stored type of a file that is not one of the four image formats. */
     static final String DOWNLOAD_ONLY_TYPE = "application/octet-stream";
 
@@ -86,6 +97,78 @@ public class LotteonInquiryAttachmentServiceImpl implements LotteonInquiryAttach
             log.warn("[LotteON] inquiry attachment round failed: account={} error={}", account.getId(),
                     e.getClass().getSimpleName());
         }
+    }
+
+    @Override
+    public List<InquiryAttachmentResponse> getAttachments(Long inquiryId) {
+        return lotteonInquiryAttachmentRepository.findByCustomerInquiry_IdOrderBySeqAsc(inquiryId).stream()
+                .map(LotteonInquiryAttachmentServiceImpl::toResponse)
+                .toList();
+    }
+
+    @Override
+    public InquiryAttachmentFile getFile(Long inquiryId, Long attachmentId) {
+        LotteonInquiryAttachment attachment = find(inquiryId, attachmentId);
+        if (!attachment.hasCopy()) {
+            throw new BusinessException(LOAD_FAILED_MESSAGE, HttpStatus.NOT_FOUND);
+        }
+        try {
+            return new InquiryAttachmentFile(privateFileStorage.get(attachment.getStoredKey()),
+                    attachment.getContentType(), fileName(attachment));
+        } catch (PrivateFileNotFoundException e) {
+            throw new BusinessException(REMOVED_MESSAGE, HttpStatus.GONE);
+        } catch (RuntimeException e) {
+            log.warn("[LotteON] inquiry attachment copy not read: attachment={} error={}", attachmentId,
+                    e.getClass().getSimpleName());
+            throw new BusinessException(LOAD_FAILED_MESSAGE, HttpStatus.BAD_GATEWAY);
+        }
+    }
+
+    @Override
+    public InquiryAttachmentResponse retry(Long inquiryId, Long attachmentId) {
+        LotteonInquiryAttachment attachment = find(inquiryId, attachmentId);
+        if (!retryable(attachment)) {
+            return toResponse(attachment);
+        }
+        // R5: the development server answer comes before the storage one.
+        if (!lotteonProperties.isOutboundEnabled()) {
+            throw new BusinessException(LotteonApiClient.OUTBOUND_DISABLED_MESSAGE, HttpStatus.SERVICE_UNAVAILABLE);
+        }
+        if (!privateFileStorage.isReady()) {
+            throw new BusinessException(STORAGE_NOT_READY_MESSAGE, HttpStatus.SERVICE_UNAVAILABLE);
+        }
+        fetch(attachment, LotteonCredentials.of(attachment.getCustomerInquiry().getMarketplaceAccount()).apiKey());
+        return toResponse(find(inquiryId, attachmentId));
+    }
+
+    private LotteonInquiryAttachment find(Long inquiryId, Long attachmentId) {
+        return lotteonInquiryAttachmentRepository.findByIdAndCustomerInquiry_Id(attachmentId, inquiryId)
+                .orElseThrow(() -> new ResourceNotFoundException("InquiryAttachment", attachmentId));
+    }
+
+    private static InquiryAttachmentResponse toResponse(LotteonInquiryAttachment attachment) {
+        boolean stored = attachment.hasCopy();
+        return new InquiryAttachmentResponse(attachment.getId(), attachment.getSeq(), stored,
+                stored && attachment.getContentType().startsWith("image/"),
+                stored ? null : failureMessage(attachment), retryable(attachment));
+    }
+
+    /** D28 · D30: a stored file and a file over the size limit are never fetched again. */
+    private static boolean retryable(LotteonInquiryAttachment attachment) {
+        return !attachment.hasCopy() && attachment.getStatus() != LotteonInquiryAttachmentStatus.TOO_LARGE;
+    }
+
+    private static String failureMessage(LotteonInquiryAttachment attachment) {
+        if (attachment.getStatus() == LotteonInquiryAttachmentStatus.TOO_LARGE) {
+            return TOO_LARGE_MESSAGE;
+        }
+        return attachment.getFailureReason() != null ? attachment.getFailureReason() : LOAD_FAILED_MESSAGE;
+    }
+
+    /** D10 · R9: our number plus the original extension. */
+    private static String fileName(LotteonInquiryAttachment attachment) {
+        String name = "첨부 " + attachment.getSeq();
+        return attachment.getFileExt() == null ? name : name + "." + attachment.getFileExt();
     }
 
     /** The readable {@code atflList} items (D17); an item without a usable number or address is dropped (R7). */
