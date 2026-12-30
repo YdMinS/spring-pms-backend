@@ -42,6 +42,9 @@ import java.util.Optional;
  *       ({@code slrCtctNo} = {@code slrCtctGrpNo}) is the inquiry, the other rows are its replies; the latest row
  *       decides the status.</li>
  *   <li>Non-receipt report 68 → {@code NON_DELIVERY}: a withdrawal request text means answered (R42 · R47).</li>
+ *   <li>Attachments of a seller inquiry (179 {@code atflList}) are registered after its save and fetched once per round
+ *       by {@link LotteonInquiryAttachmentService} (FEATURE_2612_19 / D23 · D27); their failure never fails the
+ *       load.</li>
  *   <li>Window (R41): 99 · 179 · 144 = the last 7 days (today − 6 ~ today); 68 = the last 14 days.</li>
  * </ul>
  * Like the 11st adapter, one type failing does not stop the others; the last failure is rethrown at the end so the
@@ -74,6 +77,7 @@ public class LotteonInquiryAdapter implements InquirySyncAdapter {
     private final ProductListingOptionRepository productListingOptionRepository;
     /** D82: a contact group whose head row is out of the window keeps its stored head. */
     private final CustomerInquiryRepository customerInquiryRepository;
+    private final LotteonInquiryAttachmentService lotteonInquiryAttachmentService;
 
     @Override
     public Platform platform() {
@@ -156,6 +160,7 @@ public class LotteonInquiryAdapter implements InquirySyncAdapter {
         try {
             for (JsonNode row : lotteonInquiryApi.sellerInquiries(account, fromDay, today)) {
                 inquiryUpserter.upsert(account, sellerInquiry(row, now), this);
+                lotteonInquiryAttachmentService.register(account, row);
                 upserted++;
             }
         } catch (RuntimeException e) {
@@ -181,6 +186,7 @@ public class LotteonInquiryAdapter implements InquirySyncAdapter {
             log.warn("[LotteON] non-receipt sync failed: account={}", account.getId(), e);
             failure = e;
         }
+        lotteonInquiryAttachmentService.fetchPending(account, fromDay.atStartOfDay());
         if (failure != null) {
             throw failure;
         }

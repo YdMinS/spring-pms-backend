@@ -1213,4 +1213,14 @@ class LiquibaseChangelogApplyTest {
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM DATABASECHANGELOG WHERE ID LIKE '124-%'", Integer.class)).isEqualTo(2);
     }
+
+    /** changeset 145 (FEATURE_2612_19 / D18): lotteon_inquiry_attachment, created empty. */
+    @Test
+    void lotteonInquiryAttachmentApplied() {
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM lotteon_inquiry_attachment WHERE file_id IS NULL OR open_api_url IS NULL "
+                        + "OR status IS NULL", Integer.class)).isZero();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM DATABASECHANGELOG WHERE ID LIKE '145-%'", Integer.class)).isEqualTo(1);
+    }
 }

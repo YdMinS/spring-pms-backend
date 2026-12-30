@@ -23,18 +23,21 @@ import com.pms.repository.LotteonOrderLineRepository;
 import com.pms.repository.ProductListingOptionRepository;
 import com.pms.repository.ProductListingRepository;
 import com.pms.service.CarrierCodeService;
+import com.pms.service.coupang.SyncWindow;
 import com.pms.service.lotteon.LotteonApiClient;
 import com.pms.service.lotteon.LotteonInquiryApi;
 import com.pms.service.lotteon.LotteonPaths;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.springframework.http.HttpStatus;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
@@ -50,6 +53,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.willThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -76,6 +80,7 @@ class LotteonInquiryTest {
     @Mock private ProductListingOptionRepository productListingOptionRepository;
     @Mock private CustomerInquiryRepository customerInquiryRepository;
     @Mock private CustomerInquiryReplyRepository customerInquiryReplyRepository;
+    @Mock private LotteonInquiryAttachmentService lotteonInquiryAttachmentService;
 
     private final MarketplaceAccount account = MarketplaceAccount.builder().id(9L).platform(Platform.LOTTEON)
             .lotteonCredential(LotteonAccountCredential.builder().apiKey("KEY").trGrpCd("SR").trNo("T1").build())
@@ -86,7 +91,7 @@ class LotteonInquiryTest {
     private LotteonInquiryAdapter adapter() {
         return new LotteonInquiryAdapter(lotteonInquiryApi, inquiryUpserter, inquiryStaleSweeper,
                 lotteonOrderLineRepository, productListingRepository, productListingOptionRepository,
-                customerInquiryRepository);
+                customerInquiryRepository, lotteonInquiryAttachmentService);
     }
 
     private LotteonInquiryReplyAdapter replyAdapter() {
@@ -323,6 +328,26 @@ class LotteonInquiryTest {
         verify(lotteonInquiryApi, times(1)).sellerContacts(eq(account), any(), any());
         verify(lotteonInquiryApi, times(1)).nonReceipts(eq(account), any(), any());
         verify(inquiryStaleSweeper, times(1)).sweep(account);
+    }
+
+    @Test
+    void syncInquiries_registersAfterTheSave_andFetchesOnceEvenWhenATypeFails() {
+        BusinessException failure = new BusinessException("실패", HttpStatus.BAD_GATEWAY);
+        JsonNode row = json("{\"slrInqNo\":\"779\",\"slrInqProcStatCd\":\"REQ\",\"inqCnts\":\"반품하려면?\"}");
+        given(lotteonInquiryApi.qnaList(eq(account), any(), any())).willThrow(failure);
+        given(lotteonInquiryApi.sellerInquiries(eq(account), any(), any())).willReturn(List.of(row));
+        given(lotteonInquiryApi.sellerContacts(eq(account), any(), any())).willReturn(List.of());
+        given(lotteonInquiryApi.nonReceipts(eq(account), any(), any())).willReturn(List.of());
+        LotteonInquiryAdapter adapter = adapter();
+
+        assertThatThrownBy(() -> adapter.syncInquiries(account)).isSameAs(failure);
+
+        InOrder order = inOrder(inquiryUpserter, lotteonInquiryAttachmentService);
+        order.verify(inquiryUpserter).upsert(eq(account), any(InquiryRecord.class), eq(adapter));
+        order.verify(lotteonInquiryAttachmentService).register(account, row);
+        order.verify(lotteonInquiryAttachmentService, times(1)).fetchPending(account,
+                LocalDate.now(SyncWindow.KST).minusDays(6).atStartOfDay());
+        order.verifyNoMoreInteractions();
     }
 
     @Test
