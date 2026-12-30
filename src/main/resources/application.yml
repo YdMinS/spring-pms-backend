@@ -147,6 +147,10 @@ oklyx:
     # some queries (shipping-label sheets) legitimately take a while — generous, never unbounded.
     connect-timeout-ms: 10000
     read-timeout-ms: 60000
+  private-file:
+    # Name of the private bucket for files that must never be public (FEATURE_2612_19 / D26). Blank = the
+    # attachments of LotteON inquiries are not copied; the inquiry sync runs as before.
+    bucket: ""
 
 oclyx:
   order-sync:

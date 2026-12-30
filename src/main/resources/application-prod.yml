@@ -63,3 +63,9 @@ app:
     # ⚠️ If /app/data is not mounted from the host, the merge still writes — into the container — so the
     # mount has to be created on the server before this feature is used in prod.
     snapshot-dir: ${MERGE_SNAPSHOT_DIR:/app/data/merge_snapshots}
+
+oklyx:
+  private-file:
+    # Private bucket for customer inquiry attachments (FEATURE_2612_19 / D26). A person creates the bucket in AWS first
+    # and then writes its name here. ⚠️ Never the public product photo bucket above.
+    bucket: ""

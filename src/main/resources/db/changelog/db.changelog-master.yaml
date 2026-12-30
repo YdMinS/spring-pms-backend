@@ -288,3 +288,5 @@ databaseChangeLog:
       file: db/changelog/changes/143-product-unit-stock.yaml
   - include:
       file: db/changelog/changes/144-master-sale-status.yaml
+  - include:
+      file: db/changelog/changes/145-lotteon-inquiry-attachment.yaml

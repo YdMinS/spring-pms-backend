@@ -10,8 +10,12 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.test.web.client.ResponseCreator;
 import org.springframework.web.client.RestClient;
 
+import java.io.IOException;
+import java.net.URI;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -20,11 +24,15 @@ import static org.springframework.test.web.client.match.MockRestRequestMatchers.
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withException;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 /** FEATURE_2610_24: bearer key (D4) · dev stop (D8) · LotteON text on failure (D23) · per-line results. */
 class LotteonApiClientTest {
+
+    private static final String URL1 = "https://openapi.lotteon.com/v1/openapi/customer/v1/downloadInquiryFile/F1";
+    private static final byte[] PNG = {(byte) 0x89, 0x50, 0x4E, 0x47, 0x01};
 
     private LotteonProperties properties;
     private MockRestServiceServer server;
@@ -134,5 +142,103 @@ class LotteonApiClientTest {
                 .isInstanceOf(BusinessException.class)
                 .hasMessage("조회내역이 없습니다.")
                 .extracting(e -> ((BusinessException) e).getStatus()).isEqualTo(HttpStatus.BAD_GATEWAY);
+    }
+
+    // ---------------------------------------------------------------- downloadFile (FEATURE_2612_19)
+
+    @Test
+    void downloadFile_sendsTheFileHeaders_andReturnsTheBytes() {
+        server.expect(requestTo(URL1))
+                .andExpect(method(HttpMethod.GET))
+                .andExpect(header("Authorization", "Bearer key-1"))
+                .andExpect(header("Accept", "*/*"))
+                .andExpect(header("Accept-Language", "ko"))
+                .andExpect(header("X-Timezone", "GMT+09:00"))
+                .andRespond(withSuccess(PNG, MediaType.APPLICATION_JSON));
+
+        assertThat(client.downloadFile(URL1, "key-1")).isEqualTo(PNG);
+        server.verify();
+    }
+
+    @Test
+    void downloadFile_outboundDisabled_is503_withoutCalling() {
+        properties.setOutboundEnabled(false);
+
+        assertThatThrownBy(() -> client.downloadFile(URL1, "key-1"))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("개발 서버에서는 롯데ON 을 부르지 않습니다")
+                .extracting(e -> ((BusinessException) e).getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        server.verify();
+    }
+
+    @Test
+    void downloadFile_otherHostOrPlainHttp_isRejected_withoutCalling() {
+        for (String url : List.of("http://openapi.lotteon.com/f", "https://evil.example.com/f",
+                "https://openapi.lotteon.com@evil.example.com/f")) {
+            // No expectation is set, so any request would fail with an AssertionError instead.
+            assertFileFailure(url, LotteonFileException.Reason.REJECTED, null);
+        }
+    }
+
+    @Test
+    void downloadFile_authAndLimitErrors_stopTheRound() {
+        for (HttpStatus status : List.of(HttpStatus.UNAUTHORIZED, HttpStatus.FORBIDDEN,
+                HttpStatus.TOO_MANY_REQUESTS)) {
+            respondOnce(withStatus(status).contentType(MediaType.APPLICATION_JSON).body("{\"message\":\"인증 오류\"}"));
+            assertFileFailure(URL1, LotteonFileException.Reason.STOP_ROUND, "인증 오류");
+        }
+    }
+
+    @Test
+    void downloadFile_connectionFailure_stopsTheRound() {
+        respondOnce(withException(new IOException("reset")));
+
+        assertFileFailure(URL1, LotteonFileException.Reason.STOP_ROUND, null);
+    }
+
+    @Test
+    void downloadFile_redirectOrServerError_isRejected() {
+        respondOnce(withStatus(HttpStatus.FOUND).location(URI.create("https://evil.example.com/f")));
+        assertFileFailure(URL1, LotteonFileException.Reason.REJECTED, null);
+        server.verify();
+
+        respondOnce(withStatus(HttpStatus.INTERNAL_SERVER_ERROR));
+        assertFileFailure(URL1, LotteonFileException.Reason.REJECTED, null);
+        server.verify();
+    }
+
+    @Test
+    void downloadFile_emptyOrResultCodeJson_isRejected() {
+        respondOnce(withSuccess());
+        assertFileFailure(URL1, LotteonFileException.Reason.REJECTED, null);
+
+        respondOnce(withSuccess("{\"returnCode\":\"9999\",\"message\":\"파일이 없습니다\"}",
+                MediaType.APPLICATION_OCTET_STREAM));
+        assertFileFailure(URL1, LotteonFileException.Reason.REJECTED, "파일이 없습니다");
+
+        respondOnce(withSuccess("{\"rsltCd\":\"3000\",\"rsltMsg\":\"만료된 파일입니다\"}", MediaType.APPLICATION_JSON));
+        assertFileFailure(URL1, LotteonFileException.Reason.REJECTED, "만료된 파일입니다");
+    }
+
+    @Test
+    void downloadFile_sizeLimit() {
+        respondOnce(withSuccess(new byte[20_971_520], MediaType.APPLICATION_OCTET_STREAM));
+        assertThat(client.downloadFile(URL1, "key-1")).hasSize(20_971_520);
+
+        respondOnce(withSuccess(new byte[20_971_521], MediaType.APPLICATION_OCTET_STREAM));
+        assertFileFailure(URL1, LotteonFileException.Reason.TOO_LARGE, null);
+    }
+
+    private void respondOnce(ResponseCreator response) {
+        server.reset();
+        server.expect(requestTo(URL1)).andRespond(response);
+    }
+
+    private void assertFileFailure(String url, LotteonFileException.Reason reason, String text) {
+        assertThatThrownBy(() -> client.downloadFile(url, "key-1"))
+                .isInstanceOfSatisfying(LotteonFileException.class, e -> {
+                    assertThat(e.getReason()).isEqualTo(reason);
+                    assertThat(e.getMessage()).isEqualTo(text);
+                });
     }
 }
