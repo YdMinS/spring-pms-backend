@@ -9,17 +9,26 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.test.web.client.ResponseCreator;
 import org.springframework.web.client.RestClient;
 
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.content;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
@@ -227,6 +236,48 @@ class LotteonApiClientTest {
 
         respondOnce(withSuccess(new byte[20_971_521], MediaType.APPLICATION_OCTET_STREAM));
         assertFileFailure(URL1, LotteonFileException.Reason.TOO_LARGE, null);
+    }
+
+    /** A real socket: MockRestServiceServer cannot answer with headers and then a stalled body. */
+    @Test
+    void downloadFile_stalledBody_stopsTheRoundAtTheTimeLimit() throws Exception {
+        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            CountDownLatch partSent = new CountDownLatch(1);
+            CountDownLatch testDone = new CountDownLatch(1);
+            Thread stalledServer = new Thread(() -> {
+                try (Socket connection = socket.accept()) {
+                    connection.getInputStream().read(new byte[8192]);
+                    connection.getOutputStream().write(("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n"
+                            + "Content-Length: 1000\r\n\r\npart").getBytes(StandardCharsets.US_ASCII));
+                    connection.getOutputStream().flush();
+                    partSent.countDown();
+                    testDone.await(30, TimeUnit.SECONDS);
+                } catch (IOException | InterruptedException e) {
+                    // The test fails on its own assertions.
+                }
+            });
+            stalledServer.setDaemon(true);
+            stalledServer.start();
+
+            // Same request factory type as RestClientConfig; only the address is turned to the local plain socket.
+            JdkClientHttpRequestFactory jdkFactory = new JdkClientHttpRequestFactory();
+            jdkFactory.setReadTimeout(Duration.ofSeconds(5));
+            URI local = URI.create("http://127.0.0.1:" + socket.getLocalPort() + "/f");
+            LotteonApiClient socketClient = new LotteonApiClient(RestClient.builder()
+                    .requestFactory((uri, httpMethod) -> jdkFactory.createRequest(local, httpMethod)), properties);
+
+            try {
+                assertTimeoutPreemptively(Duration.ofSeconds(10), () ->
+                        assertThatThrownBy(() -> socketClient.downloadFile(URL1, "key-1", Duration.ofSeconds(1)))
+                                .isInstanceOfSatisfying(LotteonFileException.class, e -> {
+                                    assertThat(e.getReason()).isEqualTo(LotteonFileException.Reason.STOP_ROUND);
+                                    assertThat(e.getMessage()).isNull();
+                                }));
+                assertThat(partSent.getCount()).isZero();
+            } finally {
+                testDone.countDown();
+            }
+        }
     }
 
     private void respondOnce(ResponseCreator response) {

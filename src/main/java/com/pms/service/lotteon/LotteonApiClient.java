@@ -18,7 +18,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 /**
  * The single client for the LotteON Open API (FEATURE_2610_24 / D35).
@@ -54,6 +57,12 @@ public class LotteonApiClient {
 
     /** FEATURE_2612_19 / D20: the largest attachment {@link #downloadFile} returns (20MB). */
     static final int MAX_FILE_BYTES = 20_971_520;
+
+    /**
+     * FEATURE_2612_19 / D27: the longest {@link #downloadFile} reads one response body. The shared read timeout ends
+     * when the headers arrive, so without this a body that stalls would hold the sync thread forever.
+     */
+    static final Duration FILE_BODY_TIMEOUT = Duration.ofSeconds(60);
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -106,6 +115,11 @@ public class LotteonApiClient {
      * @throws LotteonFileException when no file came back — its message is LotteON's own text or null
      */
     public byte[] downloadFile(String url, String apiKey) {
+        return downloadFile(url, apiKey, FILE_BODY_TIMEOUT);
+    }
+
+    /** Package-private so that a test can shorten the body time limit. */
+    byte[] downloadFile(String url, String apiKey, Duration bodyTimeout) {
         if (!properties.isOutboundEnabled()) {
             throw new BusinessException(OUTBOUND_DISABLED_MESSAGE, HttpStatus.SERVICE_UNAVAILABLE);
         }
@@ -117,7 +131,7 @@ public class LotteonApiClient {
                     .header(HttpHeaders.ACCEPT, "*/*")
                     .header(HttpHeaders.ACCEPT_LANGUAGE, "ko")
                     .header("X-Timezone", "GMT+09:00")
-                    .exchange((request, response) -> readFile(response));
+                    .exchange((request, response) -> readFile(response, bodyTimeout));
         } catch (ResourceAccessException e) {
             throw new LotteonFileException(LotteonFileException.Reason.STOP_ROUND, null);
         }
@@ -138,9 +152,9 @@ public class LotteonApiClient {
         throw new LotteonFileException(LotteonFileException.Reason.REJECTED, null);
     }
 
-    private static byte[] readFile(ClientHttpResponse response) throws IOException {
+    private static byte[] readFile(ClientHttpResponse response, Duration bodyTimeout) throws IOException {
         InputStream body = response.getBody();
-        byte[] content = body.readNBytes(MAX_FILE_BYTES + 1);
+        byte[] content = readBody(body, bodyTimeout);
         boolean tooLarge = content.length > MAX_FILE_BYTES;
         if (tooLarge) {
             // Closed here because closing the response would first read the rest of the body to its end.
@@ -165,6 +179,39 @@ public class LotteonApiClient {
             throw new LotteonFileException(LotteonFileException.Reason.REJECTED, lotteonText(node));
         }
         return content;
+    }
+
+    /**
+     * Reads up to one byte over {@link #MAX_FILE_BYTES}. At the time limit the body is closed from the timer thread,
+     * which ends the blocked read; whatever was read by then is dropped, so a partial file is never returned.
+     */
+    private static byte[] readBody(InputStream body, Duration bodyTimeout) throws IOException {
+        CompletableFuture<Void> reading = new CompletableFuture<>();
+        reading.orTimeout(bodyTimeout.toMillis(), TimeUnit.MILLISECONDS).whenComplete((done, timeout) -> {
+            if (timeout != null) {
+                closeQuietly(body);
+            }
+        });
+        byte[] content;
+        boolean timedOut;
+        try {
+            content = body.readNBytes(MAX_FILE_BYTES + 1);
+        } finally {
+            // Also cancels the timer. False when the time limit was reached first.
+            timedOut = !reading.complete(null);
+        }
+        if (timedOut) {
+            throw new LotteonFileException(LotteonFileException.Reason.STOP_ROUND, null);
+        }
+        return content;
+    }
+
+    private static void closeQuietly(InputStream body) {
+        try {
+            body.close();
+        } catch (IOException e) {
+            // The download already ends as STOP_ROUND.
+        }
     }
 
     /** R3: LotteON's own text of a file failure; none → null (no 「롯데ON 응답 오류」 fallback, unlike messageOf). */
